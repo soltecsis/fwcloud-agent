@@ -53,6 +53,16 @@ fn complete_policy_stream(ws_data: &Arc<Mutex<WsData>>, stream_id: Uuid) {
     }
 }
 
+fn load_restored_policy<T>(
+    mut info: impl FnMut(&str),
+    load: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    info("Restoring previous firewall policy.");
+    let result = load()?;
+    info("Previous policy restored.");
+    Ok(result)
+}
+
 struct FileData {
     src_path: String,
     src_name: String,
@@ -115,7 +125,10 @@ impl HttpFiles {
             let restored = Self::restore_policy_script(&backup);
             files.end_policy_phase(cfg, &phase, restored.is_ok());
             restored?;
-            files.run_policy_command(script_path, "start", cfg, "restore_start")
+            load_restored_policy(
+                |message| files.push_stream_info(cfg, message),
+                || files.run_policy_command(script_path, "start", cfg, "restore_start"),
+            )
         })();
         if let Err(error) = &result {
             files.push_stream_error(cfg, error.to_string());
@@ -216,7 +229,7 @@ impl HttpFiles {
             cfg,
             &backup_phase,
             "info",
-            "Checking previous firewall script.",
+            "Checking previous firewall script",
         );
         let backup_result = self.backup_policy_script(cfg);
         if matches!(&backup_result, Ok(Some(_))) {
@@ -224,7 +237,7 @@ impl HttpFiles {
                 cfg,
                 &backup_phase,
                 "info",
-                "Previous firewall script backed up.",
+                "Previous firewall script backed up",
             );
         }
         self.end_policy_phase(cfg, &backup_phase, backup_result.is_ok());
@@ -348,17 +361,23 @@ impl HttpFiles {
             let restored = Self::restore_policy_script(policy_backup);
             self.end_policy_phase(cfg, &phase, restored.is_ok());
             restored?;
-            self.push_stream_info(cfg, "Previous policy restored. Loading policy.");
-            self.run_policy_command(&policy_backup.script_path, "start", cfg, "restore_start")?;
+            load_restored_policy(
+                |message| self.push_stream_info(cfg, message),
+                || {
+                    self.run_policy_command(
+                        &policy_backup.script_path,
+                        "start",
+                        cfg,
+                        "restore_start",
+                    )
+                },
+            )?;
 
             Ok(())
         })();
 
         match recovery_result {
-            Ok(()) => {
-                self.push_stream_info(cfg, "Previous policy loaded.");
-                self.policy_failure(original_error, "restored")
-            }
+            Ok(()) => self.policy_failure(original_error, "restored"),
             Err(err) => {
                 error!("Policy recovery failed: {}", err);
                 self.push_stream_error(cfg, format!("ERROR: Policy recovery failed: {err}"));
@@ -663,7 +682,46 @@ impl Drop for HttpFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
     use std::path::PathBuf;
+
+    #[test]
+    fn recovery_messages_surround_successful_loading() {
+        let events = RefCell::new(Vec::new());
+        load_restored_policy(
+            |message| events.borrow_mut().push(message.to_string()),
+            || {
+                events.borrow_mut().push(String::from("load"));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            events.into_inner(),
+            [
+                "Restoring previous firewall policy.",
+                "load",
+                "Previous policy restored."
+            ]
+        );
+    }
+
+    #[test]
+    fn recovery_failure_does_not_report_a_restored_policy() {
+        let events = RefCell::new(Vec::new());
+        let result = load_restored_policy(
+            |message| events.borrow_mut().push(message.to_string()),
+            || {
+                events.borrow_mut().push(String::from("load"));
+                Err::<(), _>(FwcError::CmdExitStatusNotZero)
+            },
+        );
+        assert!(matches!(result, Err(FwcError::CmdExitStatusNotZero)));
+        assert_eq!(
+            events.into_inner(),
+            ["Restoring previous firewall policy.", "load"]
+        );
+    }
 
     #[test]
     fn policy_stream_finishes_once_after_pending_output() {
