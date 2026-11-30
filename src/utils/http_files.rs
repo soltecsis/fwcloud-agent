@@ -34,9 +34,24 @@ use validator::Validate;
 
 use crate::config::Config;
 use crate::errors::{FwcError, Result};
-use crate::utils::cmd::{run_cmd, run_cmd_ws};
+use crate::utils::cmd::{run_cmd, run_policy_cmd_ws, PolicyPhase};
 
 use super::ws::WsData;
+
+fn complete_policy_stream(ws_data: &Arc<Mutex<WsData>>, stream_id: Uuid) {
+    let mut data = ws_data.lock().unwrap();
+    if !data.finished {
+        data.lines.push(
+            serde_json::json!({
+                "fwcloud_policy_progress": true,
+                "stream_id": stream_id,
+                "kind": "stream_end",
+            })
+            .to_string(),
+        );
+        data.finished = true;
+    }
+}
 
 struct FileData {
     src_path: String,
@@ -80,9 +95,6 @@ impl HttpFiles {
         backup_name: &str,
         ws_id: Option<Uuid>,
     ) -> Result<HttpResponse> {
-        let backup =
-            Self::named_policy_backup(&cfg.fwcloud_script_paths, script_path, backup_name)?;
-
         let mut files = Self::new(cfg.tmp_dir, false);
         if let Some(ws_id) = ws_id {
             if ws_id.is_nil() || !cfg.ws_map.lock().unwrap().contains_key(&ws_id) {
@@ -91,8 +103,23 @@ impl HttpFiles {
             files.ws_id = ws_id;
         }
 
-        Self::restore_policy_script(&backup)?;
-        let result = files.run_policy_command(script_path, "start", cfg, false);
+        let result = (|| {
+            if !Self::valid_policy_backup_name(backup_name) {
+                return Err(FwcError::BadRequest(String::from(
+                    "Invalid policy backup name",
+                )));
+            }
+            let backup =
+                Self::named_policy_backup(&cfg.fwcloud_script_paths, script_path, backup_name)?;
+            let phase = files.start_policy_phase(cfg, "restore");
+            let restored = Self::restore_policy_script(&backup);
+            files.end_policy_phase(cfg, &phase, restored.is_ok());
+            restored?;
+            files.run_policy_command(script_path, "start", cfg, "restore_start")
+        })();
+        if let Err(error) = &result {
+            files.push_stream_error(cfg, error.to_string());
+        }
         files.finish_websocket(cfg);
         result
     }
@@ -152,6 +179,19 @@ impl HttpFiles {
         payload: Multipart,
         cfg: &web::Data<Arc<Config>>,
     ) -> Result<HttpResponse> {
+        let result = self.fwcloud_script_inner(payload, cfg).await;
+        if let Err(error) = &result {
+            self.push_stream_error(cfg, error.to_string());
+        }
+        self.finish_websocket(cfg);
+        result
+    }
+
+    async fn fwcloud_script_inner(
+        &mut self,
+        payload: Multipart,
+        cfg: &web::Data<Arc<Config>>,
+    ) -> Result<HttpResponse> {
         self.expected_files = 1;
         self.accept_policy_backup_name = true;
         self.extract_multipart_data(payload).await?;
@@ -171,22 +211,29 @@ impl HttpFiles {
 
         self.move_tmp_files()?;
 
-        self.push_websocket_message(
+        let backup_phase = self.start_policy_phase(cfg, "backup");
+        self.push_policy_message(
             cfg,
+            &backup_phase,
             "info",
-            String::from("Checking previous firewall script."),
+            "Checking previous firewall script.",
         );
-        let policy_backup = self.backup_policy_script(cfg)?;
-        if policy_backup.is_some() {
-            self.push_websocket_message(
+        let backup_result = self.backup_policy_script(cfg);
+        if matches!(&backup_result, Ok(Some(_))) {
+            self.push_policy_message(
                 cfg,
+                &backup_phase,
                 "info",
-                String::from("Previous firewall script backed up."),
+                "Previous firewall script backed up.",
             );
         }
+        self.end_policy_phase(cfg, &backup_phase, backup_result.is_ok());
+        let policy_backup = backup_result?;
 
         // Install de FWCloud script.
-        if let Err(err) = self.run_policy_command(&self.files[0].dst_path, "install", cfg, false) {
+        if let Err(err) =
+            self.run_policy_command(&self.files[0].dst_path, "install", cfg, "install")
+        {
             return self
                 .recover_policy(policy_backup.as_ref(), cfg, "install", err)
                 .await;
@@ -207,7 +254,7 @@ impl HttpFiles {
             }
         };
 
-        let res: HttpResponse = match self.run_policy_command(script_path, "start", cfg, true) {
+        let res: HttpResponse = match self.run_policy_command(script_path, "start", cfg, "start") {
             Ok(start_res) => start_res,
             Err(err) => {
                 return self
@@ -215,10 +262,6 @@ impl HttpFiles {
                     .await
             }
         };
-
-        if self.ws_id != Uuid::nil() {
-            self.remove_websocket(cfg);
-        }
 
         if self.policy_backup_name.is_some() {
             return Ok(HttpResponse::Ok().json(serde_json::json!({
@@ -283,52 +326,42 @@ impl HttpFiles {
         let policy_backup = match policy_backup {
             Some(policy_backup) => policy_backup,
             None => {
-                self.push_websocket_message(
+                self.push_stream_error(
                     cfg,
-                    "error",
                     format!(
                         "ERROR: Policy {failed_action} failed and no previous policy is available."
                     ),
                 );
-                self.finish_websocket(cfg);
                 return self.policy_failure(original_error, "unavailable");
             }
         };
 
-        self.push_websocket_message(
+        self.push_stream_error(
             cfg,
-            "error",
             format!("ERROR: Policy {failed_action} failed. Restoring previous policy."),
         );
 
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
         let recovery_result: Result<()> = (|| {
-            Self::restore_policy_script(policy_backup)?;
-            self.push_websocket_message(
-                cfg,
-                "info",
-                String::from("Previous policy restored. Loading policy."),
-            );
-            self.run_policy_command(&policy_backup.script_path, "start", cfg, false)?;
+            let phase = self.start_policy_phase(cfg, "restore");
+            let restored = Self::restore_policy_script(policy_backup);
+            self.end_policy_phase(cfg, &phase, restored.is_ok());
+            restored?;
+            self.push_stream_info(cfg, "Previous policy restored. Loading policy.");
+            self.run_policy_command(&policy_backup.script_path, "start", cfg, "restore_start")?;
 
             Ok(())
         })();
 
         match recovery_result {
             Ok(()) => {
-                self.push_websocket_message(cfg, "info", String::from("Previous policy loaded."));
-                self.finish_websocket(cfg);
+                self.push_stream_info(cfg, "Previous policy loaded.");
                 self.policy_failure(original_error, "restored")
             }
             Err(err) => {
                 error!("Policy recovery failed: {}", err);
-                self.push_websocket_message(
-                    cfg,
-                    "error",
-                    format!("ERROR: Policy recovery failed: {err}"),
-                );
-                self.finish_websocket(cfg);
+                self.push_stream_error(cfg, format!("ERROR: Policy recovery failed: {err}"));
                 self.policy_failure(err, "failed")
             }
         }
@@ -351,27 +384,52 @@ impl HttpFiles {
         Ok(())
     }
 
-    fn push_websocket_message(&self, cfg: &Config, message_type: &str, message: String) {
+    fn push_policy_frame(&self, cfg: &Config, frame: String) {
         if self.ws_id == Uuid::nil() {
             return;
         }
-
-        debug!("Locking ws map mutex (thread id: {})", thread_id::get());
         let ws_data = cfg.ws_map.lock().unwrap().get(&self.ws_id).cloned();
-        debug!("Releasing ws map mutex (thread id: {})", thread_id::get());
-
         if let Some(ws_data) = ws_data {
-            debug!("Locking ws data mutex (thread id: {})", thread_id::get());
-            ws_data.lock().unwrap().lines.push(
-                serde_json::json!({
-                    "fwcloud_agent_progress": true,
-                    "type": message_type,
-                    "message": message,
-                })
-                .to_string(),
-            );
-            debug!("Releasing ws data mutex (thread id: {})", thread_id::get());
+            ws_data.lock().unwrap().lines.push(frame);
         }
+    }
+
+    fn start_policy_phase(&self, cfg: &Config, name: &'static str) -> PolicyPhase {
+        let phase = PolicyPhase {
+            stream_id: self.ws_id,
+            phase_id: Uuid::new_v4(),
+            phase: name,
+        };
+        self.push_policy_frame(cfg, phase.frame("phase_start", None, None));
+        phase
+    }
+
+    fn end_policy_phase(&self, cfg: &Config, phase: &PolicyPhase, success: bool) {
+        let status = if success { "success" } else { "failed" };
+        self.push_policy_frame(cfg, phase.frame("phase_end", None, Some(status)));
+    }
+
+    fn push_policy_message(&self, cfg: &Config, phase: &PolicyPhase, kind: &str, message: &str) {
+        self.push_policy_frame(cfg, phase.frame(kind, Some(message), None));
+    }
+
+    fn push_stream_message(&self, cfg: &Config, kind: &str, message: &str) {
+        self.push_policy_frame(
+            cfg,
+            serde_json::json!({
+                "fwcloud_policy_progress": true, "stream_id": self.ws_id,
+                "kind": kind, "message": message,
+            })
+            .to_string(),
+        );
+    }
+
+    fn push_stream_info(&self, cfg: &Config, message: &str) {
+        self.push_stream_message(cfg, "info", message);
+    }
+
+    fn push_stream_error(&self, cfg: &Config, message: String) {
+        self.push_stream_message(cfg, "error", &message);
     }
 
     fn finish_websocket(&self, cfg: &Config) {
@@ -385,7 +443,7 @@ impl HttpFiles {
 
         if let Some(ws_data) = ws_data {
             debug!("Locking ws data mutex (thread id: {})", thread_id::get());
-            ws_data.lock().unwrap().finished = true;
+            complete_policy_stream(&ws_data, self.ws_id);
             debug!("Releasing ws data mutex (thread id: {})", thread_id::get());
         }
 
@@ -403,7 +461,7 @@ impl HttpFiles {
         script_path: &str,
         action: &str,
         cfg: &Config,
-        finish_ws: bool,
+        phase_name: &'static str,
     ) -> Result<HttpResponse> {
         if self.ws_id == Uuid::nil() {
             return run_cmd("sh", &[script_path, action]);
@@ -420,7 +478,10 @@ impl HttpFiles {
             debug!("Releasing ws map mutex (thread id: {})", thread_id::get());
         }
 
-        run_cmd_ws("sh", &[script_path, action], &ws_data, finish_ws)
+        let phase = self.start_policy_phase(cfg, phase_name);
+        let result = run_policy_cmd_ws("sh", &[script_path, action], &ws_data, &phase);
+        self.end_policy_phase(cfg, &phase, result.is_ok());
+        result
     }
 
     async fn extract_multipart_data(&mut self, mut payload: Multipart) -> Result<()> {
@@ -603,6 +664,25 @@ impl Drop for HttpFiles {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn policy_stream_finishes_once_after_pending_output() {
+        let stream_id = Uuid::new_v4();
+        let data = Arc::new(Mutex::new(WsData {
+            created_at: std::time::SystemTime::now(),
+            lines: vec![String::from("pending output")],
+            finished: false,
+        }));
+        complete_policy_stream(&data, stream_id);
+        complete_policy_stream(&data, stream_id);
+        let data = data.lock().unwrap();
+        assert!(data.finished);
+        assert_eq!(data.lines.len(), 2);
+        assert_eq!(data.lines[0], "pending output");
+        let frame: serde_json::Value = serde_json::from_str(&data.lines[1]).unwrap();
+        assert_eq!(frame["kind"], "stream_end");
+        assert_eq!(frame["stream_id"], stream_id.to_string());
+    }
 
     fn create_tmp_dir() -> PathBuf {
         let path =

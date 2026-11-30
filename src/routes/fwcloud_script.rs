@@ -248,12 +248,6 @@ async fn recover(
     request: web::Json<PolicyScriptRecoveryRequest>,
     cfg: web::Data<Arc<Config>>,
 ) -> Result<HttpResponse> {
-    if !HttpFiles::valid_policy_backup_name(&request.backup_name) {
-        return Err(FwcError::BadRequest(String::from(
-            "Invalid policy backup name",
-        )));
-    }
-
     let _guard = cfg.mutex.fwcloud_script.lock().await;
     HttpFiles::restore_named_policy(
         cfg.as_ref(),
