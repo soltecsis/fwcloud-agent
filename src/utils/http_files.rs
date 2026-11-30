@@ -682,6 +682,7 @@ impl Drop for HttpFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::ws::FwcAgentWs;
     use std::cell::RefCell;
     use std::path::PathBuf;
 
@@ -748,6 +749,128 @@ mod tests {
         fs::create_dir_all(&path).unwrap();
 
         path
+    }
+
+    #[test]
+    fn missing_backup_ends_the_associated_stream_with_an_error() {
+        let tmp_dir = create_tmp_dir();
+        let script_path = tmp_dir.join("fwcloud.sh").to_string_lossy().to_string();
+        let cfg = Config::policy_test_config(vec![script_path.clone()]);
+        let ws = FwcAgentWs::new(cfg.ws_map.clone());
+        let ws_id = ws.get_id();
+        let result = HttpFiles::restore_named_policy(
+            &cfg,
+            &script_path,
+            "fwcloud-20261116153045.sh",
+            Some(ws_id),
+        );
+        assert!(result.is_err());
+        let data = ws.data.lock().unwrap();
+        let frames: Vec<serde_json::Value> = data
+            .lines
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(data.finished);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["kind"], "error");
+        assert_eq!(frames[1]["kind"], "stream_end");
+        assert!(!cfg.ws_map.lock().unwrap().contains_key(&ws_id));
+        fs::remove_dir_all(tmp_dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_can_finish_after_websocket_actor_is_dropped() {
+        let tmp_dir = create_tmp_dir();
+        let script_path = tmp_dir.join("fwcloud.sh").to_string_lossy().to_string();
+        fs::write(
+            tmp_dir.join("fwcloud-20261116153045.sh"),
+            "#!/bin/sh\necho restored\n",
+        )
+        .unwrap();
+        let cfg = Config::policy_test_config(vec![script_path.clone()]);
+        let ws = FwcAgentWs::new(cfg.ws_map.clone());
+        let ws_id = ws.get_id();
+        let data = ws.data.clone();
+        drop(ws);
+        let result = HttpFiles::restore_named_policy(
+            &cfg,
+            &script_path,
+            "fwcloud-20261116153045.sh",
+            Some(ws_id),
+        );
+        assert!(result.is_ok());
+        let data = data.lock().unwrap();
+        assert!(data.finished);
+        let last: serde_json::Value = serde_json::from_str(data.lines.last().unwrap()).unwrap();
+        assert_eq!(last["kind"], "stream_end");
+        assert!(!cfg.ws_map.lock().unwrap().contains_key(&ws_id));
+        fs::remove_dir_all(tmp_dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_recoveries_keep_streams_separate() {
+        let tmp_dir = create_tmp_dir();
+        let directories: Vec<_> = ["first", "second"]
+            .iter()
+            .map(|name| {
+                let dir = tmp_dir.join(name);
+                fs::create_dir(&dir).unwrap();
+                fs::write(
+                    dir.join("fwcloud-20261116153045.sh"),
+                    format!("#!/bin/sh\necho {name}\n"),
+                )
+                .unwrap();
+                dir
+            })
+            .collect();
+        let paths: Vec<String> = directories
+            .iter()
+            .map(|dir| dir.join("fwcloud.sh").to_string_lossy().to_string())
+            .collect();
+        let cfg = Arc::new(Config::policy_test_config(paths.clone()));
+        let sockets: Vec<_> = paths
+            .iter()
+            .map(|_| FwcAgentWs::new(cfg.ws_map.clone()))
+            .collect();
+        let handles: Vec<_> = paths
+            .into_iter()
+            .zip(sockets.iter())
+            .map(|(path, ws)| {
+                let cfg = cfg.clone();
+                let id = ws.get_id();
+                std::thread::spawn(move || {
+                    HttpFiles::restore_named_policy(
+                        &cfg,
+                        &path,
+                        "fwcloud-20261116153045.sh",
+                        Some(id),
+                    )
+                    .is_ok()
+                })
+            })
+            .collect();
+        for handle in handles {
+            assert!(handle.join().unwrap());
+        }
+        for (index, ws) in sockets.iter().enumerate() {
+            let data = ws.data.lock().unwrap();
+            assert!(data.finished);
+            let frames: Vec<serde_json::Value> = data
+                .lines
+                .iter()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert!(frames
+                .iter()
+                .all(|frame| frame["stream_id"] == ws.get_id().to_string()));
+            assert!(frames
+                .iter()
+                .any(|frame| frame["kind"] == "output"
+                    && frame["message"] == ["first", "second"][index]));
+            assert_eq!(frames.last().unwrap()["kind"], "stream_end");
+        }
+        fs::remove_dir_all(tmp_dir).unwrap();
     }
 
     #[test]

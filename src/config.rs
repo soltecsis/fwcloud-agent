@@ -90,6 +90,37 @@ pub struct Config {
 }
 
 impl Config {
+    #[cfg(test)]
+    pub(crate) fn policy_test_config(script_paths: Vec<String>) -> Self {
+        Self {
+            etc_dir: ".",
+            tmp_dir: ".",
+            data_dir: ".",
+            plugins_dir: ".",
+            enable_env_logger: false,
+            startup_warnings: vec![],
+            bind_ip: String::from("127.0.0.1"),
+            bind_port: 33033,
+            workers: 2,
+            enable_tls: false,
+            allowed_ips_list: String::new(),
+            allowed_ips: vec![],
+            enable_api_key: false,
+            api_key: String::new(),
+            fwcloud_script_paths_list: String::new(),
+            fwcloud_script_paths: script_paths,
+            mutex: MyMutex {
+                openvpn: Arc::new(tokio::sync::Mutex::new(0)),
+                wireguard: Arc::new(tokio::sync::Mutex::new(0)),
+                ipsec: Arc::new(tokio::sync::Mutex::new(0)),
+                fwcloud_script: Arc::new(tokio::sync::Mutex::new(0)),
+                daemon: Arc::new(tokio::sync::Mutex::new(0)),
+                plugins: Arc::new(Mutex::new(0)),
+            },
+            ws_map: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
     pub fn new() -> Result<Self> {
         let mut startup_warnings = Vec::new();
         let env_file = dotenvy::dotenv().ok();
