@@ -34,6 +34,7 @@ use crate::{
     crowdsec::secrets::redact_sensitive_text,
     errors::{FwcError, Result},
     utils::ws::WsData,
+    utils::cmd::PolicyPhase,
 };
 
 type WsMap = Arc<Mutex<HashMap<Uuid, Arc<Mutex<WsData>>>>>;
@@ -57,6 +58,7 @@ pub struct CrowdSecProgress {
     ws_id: Option<Uuid>,
     ws_data: Option<Arc<Mutex<WsData>>>,
     ws_map: Option<WsMap>,
+    policy_phase: Option<PolicyPhase>,
 }
 
 impl CrowdSecProgress {
@@ -70,6 +72,7 @@ impl CrowdSecProgress {
                 ws_id: None,
                 ws_data: None,
                 ws_map: None,
+                policy_phase: None,
             });
         };
 
@@ -86,7 +89,18 @@ impl CrowdSecProgress {
             ws_id: Some(ws_id),
             ws_data: Some(ws_data),
             ws_map: Some(ws_map),
+            policy_phase: None,
         })
+    }
+
+    pub(crate) fn for_policy(cfg: &Config, ws_id: Option<Uuid>, phase: PolicyPhase) -> Result<Self> {
+        let mut progress = Self::from_request(cfg, ws_id)?;
+        progress.policy_phase = Some(phase);
+        Ok(progress)
+    }
+
+    pub(crate) fn policy_phase(&self) -> &PolicyPhase {
+        self.policy_phase.as_ref().expect("policy progress requires a phase")
     }
 
     pub fn message(&self, message: &str) {
@@ -97,7 +111,10 @@ impl CrowdSecProgress {
         let message = redact_sensitive_text(message);
         debug!("Locking ws data mutex (thread id: {})", thread_id::get());
         let mut ws_data = ws_data.lock().unwrap();
-        ws_data.lines.extend(message.lines().map(String::from));
+        ws_data.lines.extend(message.lines().map(|line| match &self.policy_phase {
+            Some(phase) => phase.frame("output", Some(line), None),
+            None => line.to_string(),
+        }));
         debug!("Releasing ws data mutex (thread id: {})", thread_id::get());
     }
 
@@ -107,11 +124,19 @@ impl CrowdSecProgress {
         };
 
         let message = redact_sensitive_text(message);
-        let message = serde_json::to_string(&CrowdSecProgressMessage {
-            message_type,
-            message,
-        })
-        .expect("CrowdSec progress messages must be serializable");
+        let message = match &self.policy_phase {
+            Some(phase) => {
+                let kind = match message_type {
+                    CrowdSecProgressMessageType::Info => "info",
+                    CrowdSecProgressMessageType::Success => "success",
+                    CrowdSecProgressMessageType::Warning => "warning",
+                    CrowdSecProgressMessageType::Error => "error",
+                };
+                phase.frame(kind, Some(&message), None)
+            }
+            None => serde_json::to_string(&CrowdSecProgressMessage { message_type, message })
+                .expect("CrowdSec progress messages must be serializable"),
+        };
 
         debug!("Locking ws data mutex (thread id: {})", thread_id::get());
         ws_data.lock().unwrap().lines.push(message);
@@ -123,6 +148,9 @@ impl CrowdSecProgress {
     }
 
     pub fn finish(&mut self) {
+        if self.policy_phase.is_some() {
+            return;
+        }
         let Some(ws_id) = self.ws_id.take() else {
             return;
         };

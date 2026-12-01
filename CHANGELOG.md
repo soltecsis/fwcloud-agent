@@ -11,9 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CrowdSec management API for status, Console enrollment, collections and acquisitions, decisions, alerts, Machines, Local APIs, Bouncers, and system services.
 - CrowdSec Local API and Machine modes for standalone firewalls and clusters, including external Local APIs, connectivity checks, activation, reauthentication, and credential replication.
 - CrowdSec blocking statistics and streamed operation progress.
+- Back up the installed policy and restore and load it when a new installation fails.
+- Expose installed and historical policy scripts with compilation and installation dates, including operations to view and compare eligible scripts and validation of backup names.
+- Support API-assigned policy backup names and a recovery endpoint for coordinated cluster installations.
+- Stream identified policy installation and recovery phases, including backup and recovery progress and final output without a trailing newline, so the API can synchronize progress and completion.
 
 ## Changed
 - Updated Rust packages to the latest version.
+
+## Fixed
+- Accept dots in OpenVPN and WireGuard systemd service instance names.
+- Report the correct package name when a plugin dependency is already installed.
+- Remove the unused Actix cookie feature and update the URL dependency to address security advisories.
 
 
 ## [2.2.3] - 2026-08-26

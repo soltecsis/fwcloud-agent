@@ -255,12 +255,6 @@ async fn recover(
     request: web::Json<PolicyScriptRecoveryRequest>,
     cfg: web::Data<Arc<Config>>,
 ) -> Result<HttpResponse> {
-    if !HttpFiles::valid_policy_backup_name(&request.backup_name) {
-        return Err(FwcError::BadRequest(String::from(
-            "Invalid policy backup name",
-        )));
-    }
-
     let _guard = cfg.mutex.fwcloud_script.lock().await;
     HttpFiles::restore_named_policy(
         cfg.as_ref(),
@@ -294,25 +288,31 @@ async fn upload_and_run(
         if !res.status().is_success() {
             return Ok(res);
         }
-        statistics.reset_after_policy_load()?;
-        let _crowdsec_progress = CrowdSecProgress::from_request(&cfg, files.websocket_id())?;
-
-        if let Some(backend) = files.crowdsec_backend()? {
-            debug!(
-                "Reconciling CrowdSec Firewall Bouncer after FWCloud policy deployment ({:?})",
-                backend
-            );
-            if let Err(error) =
-                bouncers::reconcile_after_policy_deployment(backend, Some(&_crowdsec_progress))
-                    .await
-            {
-                _crowdsec_progress.typed_message(
-                    CrowdSecProgressMessageType::Error,
-                    "CrowdSec Firewall Bouncer reconciliation failed",
-                );
-                return Err(error);
+        let reconciliation: Result<()> = async {
+            statistics.reset_after_policy_load()?;
+            if let Some(backend) = files.crowdsec_backend()? {
+                let phase = files.start_policy_phase(&cfg, "crowdsec_reconciliation");
+                let result = async {
+                    let progress = CrowdSecProgress::for_policy(&cfg, files.websocket_id(), phase)?;
+                    debug!("Reconciling CrowdSec Firewall Bouncer after FWCloud policy deployment ({:?})", backend);
+                    let result = bouncers::reconcile_after_policy_deployment(backend, Some(&progress)).await;
+                    if result.is_err() {
+                        progress.typed_message(CrowdSecProgressMessageType::Error, "CrowdSec Firewall Bouncer reconciliation failed");
+                    }
+                    Ok::<_, FwcError>((progress, result))
+                }.await;
+                match result {
+                    Ok((progress, result)) => {
+                        files.end_policy_phase(&cfg, progress.policy_phase(), result.is_ok());
+                        result?;
+                    }
+                    Err(error) => return Err(error),
+                }
             }
-        }
+            Ok(())
+        }.await;
+        files.finish_websocket(&cfg);
+        reconciliation?;
 
         debug!("Releasing script mutex (thread id: {})", thread_id::get());
     } // End of mutex scope.
