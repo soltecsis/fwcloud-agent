@@ -22,11 +22,13 @@
 
 use actix_multipart::Multipart;
 use actix_web::{get, post, web, HttpResponse};
+use chrono::NaiveDateTime;
 use log::debug;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
+use std::io;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::Command;
@@ -134,6 +136,65 @@ fn policy_script_backups(script_paths: &[String]) -> Result<Vec<PolicyScriptBack
     backups.sort_by(|left, right| right.path.cmp(&left.path));
 
     Ok(backups)
+}
+
+fn cleanup_policy_script_backups(
+    script_paths: &[String],
+    cutoff: NaiveDateTime,
+) -> io::Result<usize> {
+    cleanup_policy_script_backups_with(script_paths, cutoff, |path| fs::remove_file(path))
+}
+
+fn cleanup_policy_script_backups_with<F>(
+    script_paths: &[String],
+    cutoff: NaiveDateTime,
+    mut remove: F,
+) -> io::Result<usize>
+where
+    F: FnMut(&Path) -> io::Result<()>,
+{
+    let mut directories = HashSet::new();
+    let mut active_paths = HashSet::new();
+
+    for script_path in script_paths {
+        let path = Path::new(script_path);
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        let directory = match fs::canonicalize(parent) {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        active_paths.insert(directory.join(name));
+        directories.insert(directory);
+    }
+
+    let mut deleted = 0;
+    for directory in directories {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let path = entry.path();
+            if active_paths.contains(&path) || !entry.file_type()?.is_file() {
+                continue;
+            }
+            let name = match entry.file_name().into_string() {
+                Ok(name) if HttpFiles::valid_policy_backup_name(&name) => name,
+                _ => continue,
+            };
+            let date = match NaiveDateTime::parse_from_str(&name[8..22], "%Y%m%d%H%M%S") {
+                Ok(date) => date,
+                Err(_) => continue,
+            };
+            if date < cutoff
+                && matches!(fs::symlink_metadata(&path), Ok(metadata) if metadata.is_file())
+                && remove(&path).is_ok()
+            {
+                deleted += 1;
+            }
+        }
+    }
+    Ok(deleted)
 }
 
 fn policy_script_dates(path: &Path) -> Result<Option<(String, String)>> {
@@ -311,6 +372,82 @@ mod tests {
             ));
         }
         fs::write(path, script_content).unwrap();
+    }
+
+    #[test]
+    fn cleanup_preserves_active_scripts_and_only_deletes_older_valid_backups() {
+        use std::os::unix::fs::symlink;
+
+        let tmp_dir = create_tmp_dir();
+        let second_dir = tmp_dir.join("second");
+        fs::create_dir(&second_dir).unwrap();
+        let old = tmp_dir.join("fwcloud-20250101120000.sh");
+        let old_second = second_dir.join("fwcloud-20250101120000.sh");
+        let active = tmp_dir.join("fwcloud-20240101120000.sh");
+        let equal = tmp_dir.join("fwcloud-20260101120000.sh");
+        let newer = tmp_dir.join("fwcloud-20270101120000.sh");
+        let invalid = tmp_dir.join("fwcloud-20250230120000.sh");
+        let unrelated = tmp_dir.join("fwcloud-20250101120000.sh.old");
+        let target = tmp_dir.join("target.sh");
+        let link = tmp_dir.join("fwcloud-20230101120000.sh");
+        for path in [
+            &old,
+            &old_second,
+            &active,
+            &equal,
+            &newer,
+            &invalid,
+            &unrelated,
+            &target,
+        ] {
+            fs::write(path, "script without metadata").unwrap();
+        }
+        symlink(&target, &link).unwrap();
+        let paths = vec![
+            active.to_string_lossy().to_string(),
+            tmp_dir.join("./fwcloud.sh").to_string_lossy().to_string(),
+            second_dir.join("fwcloud.sh").to_string_lossy().to_string(),
+            tmp_dir
+                .join("missing/fwcloud.sh")
+                .to_string_lossy()
+                .to_string(),
+        ];
+        let cutoff = NaiveDateTime::parse_from_str("20260101120000", "%Y%m%d%H%M%S").unwrap();
+
+        assert_eq!(cleanup_policy_script_backups(&paths, cutoff).unwrap(), 2);
+        assert!(!old.exists());
+        assert!(!old_second.exists());
+        for path in [
+            &active, &equal, &newer, &invalid, &unrelated, &target, &link,
+        ] {
+            assert!(path.exists(), "{}", path.display());
+        }
+        assert_eq!(cleanup_policy_script_backups(&paths, cutoff).unwrap(), 0);
+        fs::remove_dir_all(tmp_dir).unwrap();
+    }
+
+    #[test]
+    fn cleanup_continues_after_an_individual_deletion_failure() {
+        let tmp_dir = create_tmp_dir();
+        let failed = tmp_dir.join("fwcloud-20240101120000.sh");
+        let removed = tmp_dir.join("fwcloud-20250101120000.sh");
+        fs::write(&failed, "script").unwrap();
+        fs::write(&removed, "script").unwrap();
+        let paths = vec![tmp_dir.join("fwcloud.sh").to_string_lossy().to_string()];
+        let cutoff = NaiveDateTime::parse_from_str("20260101120000", "%Y%m%d%H%M%S").unwrap();
+
+        let count = cleanup_policy_script_backups_with(&paths, cutoff, |path| {
+            if path == failed {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
+            } else {
+                fs::remove_file(path)
+            }
+        })
+        .unwrap();
+        assert_eq!(count, 1);
+        assert!(failed.exists());
+        assert!(!removed.exists());
+        fs::remove_dir_all(tmp_dir).unwrap();
     }
 
     #[test]
