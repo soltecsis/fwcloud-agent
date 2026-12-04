@@ -21,7 +21,7 @@
 */
 
 use actix_multipart::Multipart;
-use actix_web::{get, post, web, HttpResponse};
+use actix_web::{get, post, web, HttpRequest, HttpResponse};
 use chrono::NaiveDateTime;
 use log::debug;
 use regex::Regex;
@@ -332,6 +332,7 @@ async fn diff(
 async fn recover(
     request: web::Json<PolicyScriptRecoveryRequest>,
     cfg: web::Data<Arc<Config>>,
+    http_request: HttpRequest,
 ) -> Result<HttpResponse> {
     let _guard = cfg.mutex.fwcloud_script.lock().await;
     HttpFiles::restore_named_policy(
@@ -339,11 +340,16 @@ async fn recover(
         &request.script_path,
         &request.backup_name,
         request.ws_id,
+        structured_policy_progress(&http_request),
     )
 }
 
 #[post("/fwcloud_script/upload")]
-async fn upload_and_run(payload: Multipart, cfg: web::Data<Arc<Config>>) -> Result<HttpResponse> {
+async fn upload_and_run(
+    payload: Multipart,
+    cfg: web::Data<Arc<Config>>,
+    request: HttpRequest,
+) -> Result<HttpResponse> {
     let res: HttpResponse;
 
     // Mutex scope start.
@@ -354,6 +360,7 @@ async fn upload_and_run(payload: Multipart, cfg: web::Data<Arc<Config>>) -> Resu
         debug!("Script mutex locked (thread id: {})", thread_id::get());
 
         res = HttpFiles::new(cfg.tmp_dir, false)
+            .with_structured_policy_progress(structured_policy_progress(&request))
             .fwcloud_script(payload, &cfg)
             .await?;
 
@@ -363,16 +370,44 @@ async fn upload_and_run(payload: Multipart, cfg: web::Data<Arc<Config>>) -> Resu
     Ok(res)
 }
 
+fn structured_policy_progress(request: &HttpRequest) -> bool {
+    request
+        .headers()
+        .get("X-FWCloud-Policy-Progress")
+        .and_then(|value| value.to_str().ok())
+        == Some("structured")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn structured_progress_requires_the_capability_header() {
+        use super::structured_policy_progress;
+        use actix_web::test::TestRequest;
+
+        let legacy = TestRequest::default().to_http_request();
+        let structured = TestRequest::default()
+            .insert_header(("X-FWCloud-Policy-Progress", "structured"))
+            .to_http_request();
+        let unknown = TestRequest::default()
+            .insert_header(("X-FWCloud-Policy-Progress", "other"))
+            .to_http_request();
+        assert!(!structured_policy_progress(&legacy));
+        assert!(structured_policy_progress(&structured));
+        assert!(!structured_policy_progress(&unknown));
+    }
     use super::*;
     use std::path::PathBuf;
     use uuid::Uuid;
 
     #[test]
     fn recovery_backup_name_must_be_a_timestamped_basename() {
-        assert!(HttpFiles::valid_policy_backup_name("fwcloud-20261116153045.sh"));
-        assert!(!HttpFiles::valid_policy_backup_name("../fwcloud-20261116153045.sh"));
+        assert!(HttpFiles::valid_policy_backup_name(
+            "fwcloud-20261116153045.sh"
+        ));
+        assert!(!HttpFiles::valid_policy_backup_name(
+            "../fwcloud-20261116153045.sh"
+        ));
         assert!(!HttpFiles::valid_policy_backup_name("fwcloud.sh"));
     }
 
