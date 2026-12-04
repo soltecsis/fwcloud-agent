@@ -21,7 +21,7 @@
 */
 
 use actix_multipart::Multipart;
-use actix_web::{get, post, web, HttpResponse};
+use actix_web::{get, post, web, HttpRequest, HttpResponse};
 use chrono::NaiveDateTime;
 use log::debug;
 use regex::Regex;
@@ -339,6 +339,7 @@ async fn diff(
 async fn recover(
     request: web::Json<PolicyScriptRecoveryRequest>,
     cfg: web::Data<Arc<Config>>,
+    http_request: HttpRequest,
 ) -> Result<HttpResponse> {
     let _guard = cfg.mutex.fwcloud_script.lock().await;
     HttpFiles::restore_named_policy(
@@ -346,6 +347,7 @@ async fn recover(
         &request.script_path,
         &request.backup_name,
         request.ws_id,
+        structured_policy_progress(&http_request),
     )
 }
 
@@ -354,6 +356,7 @@ async fn upload_and_run(
     payload: Multipart,
     cfg: web::Data<Arc<Config>>,
     statistics: web::Data<CrowdSecFirewallBouncerStatisticsCollector>,
+    request: HttpRequest,
 ) -> Result<HttpResponse> {
     let res: HttpResponse;
 
@@ -368,7 +371,9 @@ async fn upload_and_run(
         let _crowdsec_mutex_data = crowdsec_mutex.lock().await;
         crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
 
-        let mut files = HttpFiles::new(cfg.tmp_dir, false);
+        let structured = structured_policy_progress(&request);
+        let mut files =
+            HttpFiles::new(cfg.tmp_dir, false).with_structured_policy_progress(structured);
         res = files.fwcloud_script(payload, &cfg).await?;
         if !res.status().is_success() {
             return Ok(res);
@@ -378,7 +383,7 @@ async fn upload_and_run(
             if let Some(backend) = files.crowdsec_backend()? {
                 let phase = files.start_policy_phase(&cfg, "crowdsec_reconciliation");
                 let result = async {
-                    let progress = CrowdSecProgress::for_policy(&cfg, files.websocket_id(), phase)?;
+                    let progress = CrowdSecProgress::for_policy(&cfg, files.websocket_id(), phase, structured)?;
                     debug!("Reconciling CrowdSec Firewall Bouncer after FWCloud policy deployment ({:?})", backend);
                     let result = bouncers::reconcile_after_policy_deployment(backend, Some(&progress)).await;
                     if result.is_err() {
@@ -405,8 +410,32 @@ async fn upload_and_run(
     Ok(res)
 }
 
+fn structured_policy_progress(request: &HttpRequest) -> bool {
+    request
+        .headers()
+        .get("X-FWCloud-Policy-Progress")
+        .and_then(|value| value.to_str().ok())
+        == Some("structured")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn structured_progress_requires_the_capability_header() {
+        use super::structured_policy_progress;
+        use actix_web::test::TestRequest;
+
+        let legacy = TestRequest::default().to_http_request();
+        let structured = TestRequest::default()
+            .insert_header(("X-FWCloud-Policy-Progress", "structured"))
+            .to_http_request();
+        let unknown = TestRequest::default()
+            .insert_header(("X-FWCloud-Policy-Progress", "other"))
+            .to_http_request();
+        assert!(!structured_policy_progress(&legacy));
+        assert!(structured_policy_progress(&structured));
+        assert!(!structured_policy_progress(&unknown));
+    }
     use super::*;
     use std::path::PathBuf;
     use uuid::Uuid;

@@ -33,8 +33,8 @@ use crate::{
     config::Config,
     crowdsec::secrets::redact_sensitive_text,
     errors::{FwcError, Result},
-    utils::ws::WsData,
     utils::cmd::PolicyPhase,
+    utils::ws::WsData,
 };
 
 type WsMap = Arc<Mutex<HashMap<Uuid, Arc<Mutex<WsData>>>>>;
@@ -59,6 +59,7 @@ pub struct CrowdSecProgress {
     ws_data: Option<Arc<Mutex<WsData>>>,
     ws_map: Option<WsMap>,
     policy_phase: Option<PolicyPhase>,
+    structured_policy_progress: bool,
 }
 
 impl CrowdSecProgress {
@@ -73,6 +74,7 @@ impl CrowdSecProgress {
                 ws_data: None,
                 ws_map: None,
                 policy_phase: None,
+                structured_policy_progress: false,
             });
         };
 
@@ -90,17 +92,26 @@ impl CrowdSecProgress {
             ws_data: Some(ws_data),
             ws_map: Some(ws_map),
             policy_phase: None,
+            structured_policy_progress: false,
         })
     }
 
-    pub(crate) fn for_policy(cfg: &Config, ws_id: Option<Uuid>, phase: PolicyPhase) -> Result<Self> {
+    pub(crate) fn for_policy(
+        cfg: &Config,
+        ws_id: Option<Uuid>,
+        phase: PolicyPhase,
+        structured: bool,
+    ) -> Result<Self> {
         let mut progress = Self::from_request(cfg, ws_id)?;
         progress.policy_phase = Some(phase);
+        progress.structured_policy_progress = structured;
         Ok(progress)
     }
 
     pub(crate) fn policy_phase(&self) -> &PolicyPhase {
-        self.policy_phase.as_ref().expect("policy progress requires a phase")
+        self.policy_phase
+            .as_ref()
+            .expect("policy progress requires a phase")
     }
 
     pub fn message(&self, message: &str) {
@@ -111,10 +122,15 @@ impl CrowdSecProgress {
         let message = redact_sensitive_text(message);
         debug!("Locking ws data mutex (thread id: {})", thread_id::get());
         let mut ws_data = ws_data.lock().unwrap();
-        ws_data.lines.extend(message.lines().map(|line| match &self.policy_phase {
-            Some(phase) => phase.frame("output", Some(line), None),
-            None => line.to_string(),
-        }));
+        ws_data
+            .lines
+            .extend(message.lines().map(|line| match &self.policy_phase {
+                Some(phase) if self.structured_policy_progress => {
+                    phase.frame("output", Some(line), None)
+                }
+                Some(_) => line.to_string(),
+                None => line.to_string(),
+            }));
         debug!("Releasing ws data mutex (thread id: {})", thread_id::get());
     }
 
@@ -125,7 +141,7 @@ impl CrowdSecProgress {
 
         let message = redact_sensitive_text(message);
         let message = match &self.policy_phase {
-            Some(phase) => {
+            Some(phase) if self.structured_policy_progress => {
                 let kind = match message_type {
                     CrowdSecProgressMessageType::Info => "info",
                     CrowdSecProgressMessageType::Success => "success",
@@ -134,6 +150,7 @@ impl CrowdSecProgress {
                 };
                 phase.frame(kind, Some(&message), None)
             }
+            Some(_) => serde_json::json!({"fwcloud_agent_progress": true, "type": message_type, "message": message}).to_string(),
             None => serde_json::to_string(&CrowdSecProgressMessage { message_type, message })
                 .expect("CrowdSec progress messages must be serializable"),
         };
@@ -265,6 +282,42 @@ mod tests {
                 .unwrap();
         assert_eq!(message.message_type, CrowdSecProgressMessageType::Success);
         assert_eq!(message.message, "api_key: [REDACTED]");
+    }
+
+    #[test]
+    fn policy_progress_respects_protocol_and_keeps_websocket_open() {
+        for structured in [false, true] {
+            let map = ws_map();
+            let id = Uuid::new_v4();
+            let data = ws_data();
+            map.lock().unwrap().insert(id, Arc::clone(&data));
+            {
+                let mut progress =
+                    CrowdSecProgress::from_ws_map(Arc::clone(&map), Some(id)).unwrap();
+                progress.policy_phase = Some(crate::utils::cmd::PolicyPhase {
+                    stream_id: id,
+                    phase_id: Uuid::new_v4(),
+                    phase: "crowdsec_reconciliation",
+                });
+                progress.structured_policy_progress = structured;
+                progress.message("output");
+                progress.typed_message(CrowdSecProgressMessageType::Success, "done");
+            }
+            let data = data.lock().unwrap();
+            let message: serde_json::Value = serde_json::from_str(&data.lines[1]).unwrap();
+            if structured {
+                let output: serde_json::Value = serde_json::from_str(&data.lines[0]).unwrap();
+                assert_eq!(output["kind"], "output");
+                assert_eq!(message["fwcloud_policy_progress"], true);
+                assert_eq!(message["kind"], "success");
+            } else {
+                assert_eq!(data.lines[0], "output");
+                assert_eq!(message["fwcloud_agent_progress"], true);
+                assert_eq!(message["type"], "success");
+            }
+            assert!(!data.finished);
+            assert!(map.lock().unwrap().contains_key(&id));
+        }
     }
 
     #[test]
