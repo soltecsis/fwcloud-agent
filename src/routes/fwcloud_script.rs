@@ -74,6 +74,16 @@ pub struct PolicyScriptRecoveryRequest {
     pub ws_id: Option<uuid::Uuid>,
 }
 
+#[derive(Deserialize)]
+pub struct PolicyScriptCleanupRequest {
+    pub cutoff: String,
+}
+
+#[derive(Serialize)]
+pub struct PolicyScriptCleanupResponse {
+    pub deleted_count: usize,
+}
+
 lazy_static! {
     static ref POLICY_SCRIPT_BACKUP_NAME: Regex = Regex::new(r"^fwcloud-\d{14}\.sh$").unwrap();
 }
@@ -280,6 +290,20 @@ async fn history(cfg: web::Data<Arc<Config>>) -> Result<HttpResponse> {
     Ok(HttpResponse::Ok().json(policy_script_backups(&cfg.fwcloud_script_paths)?))
 }
 
+#[post("/fwcloud_script/cleanup")]
+async fn cleanup(
+    request: web::Json<PolicyScriptCleanupRequest>,
+    cfg: web::Data<Arc<Config>>,
+) -> Result<HttpResponse> {
+    let cutoff = NaiveDateTime::parse_from_str(&request.cutoff, "%Y-%m-%dT%H:%M:%SZ")
+        .ok()
+        .filter(|date| date.format("%Y-%m-%dT%H:%M:%SZ").to_string() == request.cutoff)
+        .ok_or_else(|| FwcError::BadRequest(String::from("Invalid cleanup cutoff")))?;
+    let deleted_count = cleanup_policy_script_backups(&cfg.fwcloud_script_paths, cutoff)?;
+
+    Ok(HttpResponse::Ok().json(PolicyScriptCleanupResponse { deleted_count }))
+}
+
 #[post("/fwcloud_script/content")]
 async fn content(
     request: web::Json<PolicyScriptContentRequest>,
@@ -372,6 +396,80 @@ mod tests {
             ));
         }
         fs::write(path, script_content).unwrap();
+    }
+
+    #[actix_web::test]
+    async fn cleanup_route_validates_cutoff_and_reports_deletion_counts() {
+        use actix_web::{http::StatusCode, test, App};
+        use serde_json::json;
+
+        let tmp_dir = create_tmp_dir();
+        let backup = tmp_dir.join("fwcloud-20250101120000.sh");
+        fs::write(&backup, "script").unwrap();
+        let cfg = Config::policy_test_config(vec![tmp_dir
+            .join("fwcloud.sh")
+            .to_string_lossy()
+            .to_string()]);
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::new(cfg)))
+                .service(cleanup),
+        )
+        .await;
+
+        for body in [
+            json!({}),
+            json!({ "cutoff": "2026-02-30T12:00:00Z" }),
+            json!({ "cutoff": "2026-01-01T12:00:00+00:00" }),
+            json!({ "cutoff": "2026-01-01T12:00:00.000Z" }),
+        ] {
+            let request = test::TestRequest::post()
+                .uri("/fwcloud_script/cleanup")
+                .set_json(body)
+                .to_request();
+            let response = test::call_service(&app, request).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert!(backup.exists());
+        }
+
+        for expected in [1, 0] {
+            let request = test::TestRequest::post()
+                .uri("/fwcloud_script/cleanup")
+                .set_json(json!({ "cutoff": "2026-01-01T12:00:00Z" }))
+                .to_request();
+            let response = test::call_service(&app, request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: serde_json::Value = test::read_body_json(response).await;
+            assert_eq!(body, json!({ "deleted_count": expected }));
+        }
+        fs::remove_dir_all(tmp_dir).unwrap();
+    }
+
+    #[actix_web::test]
+    async fn cleanup_route_reports_directory_errors() {
+        use actix_web::{http::StatusCode, test, App};
+        use serde_json::json;
+
+        let tmp_dir = create_tmp_dir();
+        let not_directory = tmp_dir.join("file");
+        fs::write(&not_directory, "file").unwrap();
+        let cfg = Config::policy_test_config(vec![not_directory
+            .join("fwcloud.sh")
+            .to_string_lossy()
+            .to_string()]);
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::new(cfg)))
+                .service(cleanup),
+        )
+        .await;
+        let request = test::TestRequest::post()
+            .uri("/fwcloud_script/cleanup")
+            .set_json(json!({ "cutoff": "2026-01-01T12:00:00Z" }))
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        fs::remove_dir_all(tmp_dir).unwrap();
     }
 
     #[test]
