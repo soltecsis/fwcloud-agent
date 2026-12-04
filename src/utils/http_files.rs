@@ -59,9 +59,9 @@ fn load_restored_policy<T>(
     mut info: impl FnMut(&str),
     load: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    info("Restoring previous firewall policy.");
+    info("Restoring previous firewall policy");
     let result = load()?;
-    info("Previous policy restored.");
+    info("Previous policy restored");
     Ok(result)
 }
 
@@ -353,7 +353,7 @@ impl HttpFiles {
                 self.push_stream_error(
                     cfg,
                     format!(
-                        "ERROR: Policy {failed_action} failed and no previous policy is available."
+                        "ERROR: Policy {failed_action} failed and no previous policy is available"
                     ),
                 );
                 return self.policy_failure(original_error, "unavailable");
@@ -362,7 +362,7 @@ impl HttpFiles {
 
         self.push_stream_error(
             cfg,
-            format!("ERROR: Policy {failed_action} failed. Restoring previous policy."),
+            format!("ERROR: Policy {failed_action} failed. Restoring previous policy"),
         );
 
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -733,9 +733,9 @@ mod tests {
         assert_eq!(
             events.into_inner(),
             [
-                "Restoring previous firewall policy.",
+                "Restoring previous firewall policy",
                 "load",
-                "Previous policy restored."
+                "Previous policy restored"
             ]
         );
     }
@@ -753,7 +753,7 @@ mod tests {
         assert!(matches!(result, Err(FwcError::CmdExitStatusNotZero)));
         assert_eq!(
             events.into_inner(),
-            ["Restoring previous firewall policy.", "load"]
+            ["Restoring previous firewall policy", "load"]
         );
     }
 
@@ -787,6 +787,56 @@ mod tests {
         let data = data.lock().unwrap();
         assert!(data.finished);
         assert_eq!(data.lines, vec!["output"]);
+    }
+
+    #[test]
+    fn recovery_messages_have_no_final_period_in_both_protocols() {
+        for structured in [false, true] {
+            let tmp_dir = create_tmp_dir();
+            let script_path = tmp_dir.join("fwcloud.sh").to_string_lossy().to_string();
+            fs::write(
+                tmp_dir.join("fwcloud-20261116153045.sh"),
+                "#!/bin/sh\nprintf 'script output.'\n",
+            )
+            .unwrap();
+            let cfg = Config::policy_test_config(vec![script_path.clone()]);
+            let ws = FwcAgentWs::new(cfg.ws_map.clone());
+            HttpFiles::restore_named_policy(
+                &cfg,
+                &script_path,
+                "fwcloud-20261116153045.sh",
+                Some(ws.get_id()),
+                structured,
+            )
+            .unwrap();
+            let data = ws.data.lock().unwrap();
+            let messages: Vec<_> = data
+                .lines
+                .iter()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .collect();
+            for expected in [
+                "Restoring previous firewall policy",
+                "Previous policy restored",
+            ] {
+                assert!(messages.iter().any(|frame| frame["message"] == expected
+                    && if structured {
+                        frame["kind"] == "info"
+                    } else {
+                        frame["type"] == "info"
+                    }));
+            }
+            assert!(data.lines.iter().any(|line| if structured {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .ok()
+                    .is_some_and(|frame| {
+                        frame["kind"] == "output" && frame["message"] == "script output."
+                    })
+            } else {
+                line == "script output."
+            }));
+            fs::remove_dir_all(tmp_dir).unwrap();
+        }
     }
 
     #[test]
