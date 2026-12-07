@@ -315,13 +315,13 @@ fn policy_script_dates(path: &Path) -> Result<Option<(String, String)>> {
             installation_date = Some(value.trim_matches('"').to_string());
         }
 
-        if compilation_date.is_some() && installation_date.is_some() {
-            let compilation_date = compilation_date.unwrap();
-            let installation_date = installation_date.unwrap();
+        if let (Some(compilation_date), Some(installation_date)) =
+            (&compilation_date, &installation_date)
+        {
             if compilation_date.is_empty() || installation_date.is_empty() {
                 return Ok(None);
             }
-            return Ok(Some((compilation_date, installation_date)));
+            return Ok(Some((compilation_date.clone(), installation_date.clone())));
         }
     }
 
