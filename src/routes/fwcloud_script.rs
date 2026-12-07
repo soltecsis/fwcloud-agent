@@ -21,7 +21,7 @@
 */
 
 use actix_multipart::Multipart;
-use actix_web::{get, post, web, HttpRequest, HttpResponse};
+use actix_web::{delete, get, post, web, HttpRequest, HttpResponse};
 use chrono::NaiveDateTime;
 use futures::StreamExt;
 use log::debug;
@@ -366,6 +366,34 @@ fn policy_script_path(path: &str, script_paths: &[String]) -> Option<std::path::
     })
 }
 
+fn temporary_policy_path(path: &str, script_paths: &[String]) -> Option<std::path::PathBuf> {
+    let path = Path::new(path);
+    if path.file_name()?.to_str()? != TEMPORARY_POLICY_NAME
+        || !fs::symlink_metadata(path).ok()?.file_type().is_file()
+    {
+        return None;
+    }
+
+    let path = path.canonicalize().ok()?;
+    let parent = path.parent()?;
+    let allowed_directory = script_paths.iter().any(|script_path| {
+        Path::new(script_path)
+            .parent()
+            .and_then(|directory| directory.canonicalize().ok())
+            .as_deref()
+            == Some(parent)
+    });
+    let active_script = script_paths
+        .iter()
+        .filter_map(|script_path| Path::new(script_path).canonicalize().ok())
+        .any(|active| active == path);
+    if allowed_directory && !active_script {
+        Some(path)
+    } else {
+        None
+    }
+}
+
 fn policy_script_content(path: &Path) -> Result<PolicyScriptContent> {
     Ok(PolicyScriptContent {
         content: fs::read_to_string(path)?,
@@ -419,11 +447,25 @@ async fn diff(
     cfg: web::Data<Arc<Config>>,
 ) -> Result<HttpResponse> {
     let file1 = policy_script_path(&request.file1, &cfg.fwcloud_script_paths)
+        .or_else(|| temporary_policy_path(&request.file1, &cfg.fwcloud_script_paths))
         .ok_or_else(|| FwcError::BadRequest(String::from("Invalid policy script path")))?;
     let file2 = policy_script_path(&request.file2, &cfg.fwcloud_script_paths)
+        .or_else(|| temporary_policy_path(&request.file2, &cfg.fwcloud_script_paths))
         .ok_or_else(|| FwcError::BadRequest(String::from("Invalid policy script path")))?;
 
     Ok(HttpResponse::Ok().json(policy_script_diff(&file1, &file2)?))
+}
+
+#[delete("/fwcloud_script/temporary")]
+async fn delete_temporary(
+    request: web::Json<PolicyScriptContentRequest>,
+    cfg: web::Data<Arc<Config>>,
+) -> Result<HttpResponse> {
+    let _guard = cfg.mutex.fwcloud_script.lock().await;
+    let path = temporary_policy_path(&request.file, &cfg.fwcloud_script_paths)
+        .ok_or_else(|| FwcError::BadRequest(String::from("Invalid temporary policy path")))?;
+    fs::remove_file(path)?;
+    Ok(HttpResponse::Ok().finish())
 }
 
 #[post("/fwcloud_script/recover")]
@@ -579,6 +621,94 @@ mod tests {
         assert!(write_temporary_policy(&active_with_temporary_name, b"new").is_err());
         assert_eq!(fs::read_to_string(&temporary).unwrap(), "installed");
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[actix_web::test]
+    async fn temporary_policy_can_be_compared_and_removed_without_touching_history() {
+        use actix_web::{http::StatusCode, test, App};
+        use serde_json::json;
+
+        let directory = create_tmp_dir();
+        let active = directory.join("fwcloud.sh");
+        let backup = directory.join("fwcloud-20261118120000.sh");
+        let temporary = directory.join(TEMPORARY_POLICY_NAME);
+        write_policy(&active, Some("date"), Some("date"));
+        write_policy(&backup, Some("date"), Some("date"));
+        fs::write(&temporary, "uninstalled compilation\n").unwrap();
+        let cfg = Config::policy_test_config(vec![active.to_string_lossy().to_string()]);
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::new(cfg)))
+                .service(diff)
+                .service(content)
+                .service(delete_temporary),
+        )
+        .await;
+        let request = test::TestRequest::post()
+            .uri("/fwcloud_script/diff")
+            .set_json(json!({"file1": active, "file2": temporary}))
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = test::read_body_json(response).await;
+        assert!(body["diff"]
+            .as_str()
+            .unwrap()
+            .contains("uninstalled compilation"));
+
+        for path in [&active, &backup] {
+            let request = test::TestRequest::delete()
+                .uri("/fwcloud_script/temporary")
+                .set_json(json!({"file": path}))
+                .to_request();
+            assert_eq!(
+                test::call_service(&app, request).await.status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let request = test::TestRequest::post()
+            .uri("/fwcloud_script/content")
+            .set_json(json!({"file": temporary}))
+            .to_request();
+        assert_eq!(
+            test::call_service(&app, request).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let request = test::TestRequest::delete()
+            .uri("/fwcloud_script/temporary")
+            .set_json(json!({"file": temporary}))
+            .to_request();
+        assert_eq!(
+            test::call_service(&app, request).await.status(),
+            StatusCode::OK
+        );
+        assert!(!temporary.exists());
+        assert!(active.is_file());
+        assert!(backup.is_file());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn temporary_policy_path_rejects_symlinks_outside_directories_and_active_paths() {
+        use std::os::unix::fs::symlink;
+
+        let directory = create_tmp_dir();
+        let other_directory = create_tmp_dir();
+        let active = directory.join("fwcloud.sh");
+        let temporary = directory.join(TEMPORARY_POLICY_NAME);
+        let outside = other_directory.join(TEMPORARY_POLICY_NAME);
+        fs::write(&active, "installed").unwrap();
+        fs::write(&outside, "outside").unwrap();
+        let paths = vec![active.to_string_lossy().to_string()];
+        assert!(temporary_policy_path(&outside.to_string_lossy(), &paths).is_none());
+        symlink(&outside, &temporary).unwrap();
+        assert!(temporary_policy_path(&temporary.to_string_lossy(), &paths).is_none());
+        fs::remove_file(&temporary).unwrap();
+        fs::write(&temporary, "active").unwrap();
+        let active_temporary = vec![temporary.to_string_lossy().to_string()];
+        assert!(temporary_policy_path(&temporary.to_string_lossy(), &active_temporary).is_none());
+        fs::remove_dir_all(directory).unwrap();
+        fs::remove_dir_all(other_directory).unwrap();
     }
 
     #[actix_web::test]

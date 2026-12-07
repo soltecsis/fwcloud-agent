@@ -47,6 +47,7 @@ pub fn routes_setup(config: &mut web::ServiceConfig) {
             .service(fwcloud_script::diff)
             .service(fwcloud_script::recover)
             .service(fwcloud_script::upload_temporary)
+            .service(fwcloud_script::delete_temporary)
             .service(fwcloud_script::upload_and_run)
             // OpenVPN.
             .service(openvpn::dir_ensure)
