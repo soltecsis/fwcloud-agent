@@ -42,7 +42,6 @@ use crate::utils::http_files::HttpFiles;
 use crate::errors::{FwcError, Result};
 
 const TEMPORARY_POLICY_NAME: &str = "fwcloud-not-installed.sh";
-const MAX_TEMPORARY_POLICY_SIZE: usize = 10_485_760;
 
 #[derive(Serialize)]
 pub struct TemporaryPolicyResponse {
@@ -93,23 +92,15 @@ fn write_temporary_policy(
         Err(error) => return Err(error.into()),
     }
 
-    let staging = directory.join(format!(
-        ".fwcloud-policy-upload-{}.tmp",
-        uuid::Uuid::new_v4()
-    ));
-    let result = (|| -> io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&staging)?;
-        file.write_all(script_bytes)?;
-        fs::rename(&staging, &destination)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&staging);
+    if destination.exists() {
+        fs::remove_file(&destination)?;
     }
-    result?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&destination)?;
+    file.write_all(script_bytes)?;
     Ok(destination)
 }
 
@@ -121,9 +112,6 @@ async fn upload_temporary(
     let mut script_bytes = Vec::new();
     while let Some(chunk) = payload.next().await {
         let chunk = chunk.map_err(|error| FwcError::BadRequest(error.to_string()))?;
-        if script_bytes.len().saturating_add(chunk.len()) > MAX_TEMPORARY_POLICY_SIZE {
-            return Err(FwcError::TooBigFile);
-        }
         script_bytes.extend_from_slice(&chunk);
     }
     if script_bytes.is_empty() {
@@ -660,6 +648,35 @@ mod tests {
         assert_eq!(body["path"], temporary.to_string_lossy().as_ref());
         assert_eq!(fs::read_to_string(&temporary).unwrap(), "new compilation");
         assert_eq!(fs::read_to_string(&active).unwrap(), "installed");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[actix_web::test]
+    async fn temporary_upload_accepts_policies_larger_than_ten_mib() {
+        use actix_web::{http::StatusCode, test, App};
+
+        let directory = create_tmp_dir();
+        let active = directory.join("fwcloud.sh");
+        fs::write(&active, "installed").unwrap();
+        let cfg = Config::policy_test_config(vec![active.to_string_lossy().to_string()]);
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::new(cfg)))
+                .service(upload_temporary),
+        )
+        .await;
+        let script = vec![b'x'; 10_485_761];
+        let request = test::TestRequest::post()
+            .uri("/fwcloud_script/temporary")
+            .set_payload(script.clone())
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            fs::read(directory.join(TEMPORARY_POLICY_NAME)).unwrap(),
+            script
+        );
         fs::remove_dir_all(directory).unwrap();
     }
 
