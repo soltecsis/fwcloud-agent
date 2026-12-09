@@ -21,15 +21,17 @@
 */
 
 use actix_multipart::Multipart;
-use actix_web::{get, post, web, HttpRequest, HttpResponse};
+use actix_web::{delete, get, post, web, HttpRequest, HttpResponse};
 use chrono::NaiveDateTime;
+use futures::StreamExt;
 use log::debug;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -45,6 +47,98 @@ use crate::{
 };
 
 use crate::errors::{FwcError, Result};
+
+const TEMPORARY_POLICY_NAME: &str = "fwcloud-not-installed.sh";
+
+#[derive(Serialize)]
+pub struct TemporaryPolicyResponse {
+    pub path: String,
+}
+
+fn write_temporary_policy(
+    script_paths: &[String],
+    script_bytes: &[u8],
+) -> Result<std::path::PathBuf> {
+    let active = script_paths
+        .iter()
+        .map(Path::new)
+        .find(|path| path.is_file())
+        .ok_or_else(|| FwcError::BadRequest(String::from("Installed policy script not found")))?;
+    let directory = active
+        .parent()
+        .ok_or(FwcError::Internal("Invalid installed policy script path"))?
+        .canonicalize()?;
+    let destination = directory.join(TEMPORARY_POLICY_NAME);
+
+    for script_path in script_paths {
+        let path = Path::new(script_path);
+        if let Some(parent) = path.parent() {
+            if parent.canonicalize().ok().as_deref() == Some(directory.as_path())
+                && path.file_name() == destination.file_name()
+            {
+                return Err(FwcError::BadRequest(String::from(
+                    "Temporary policy path is active",
+                )));
+            }
+        }
+        if destination.exists() && path.canonicalize().ok() == destination.canonicalize().ok() {
+            return Err(FwcError::BadRequest(String::from(
+                "Temporary policy path is active",
+            )));
+        }
+    }
+
+    match fs::symlink_metadata(&destination) {
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Err(FwcError::BadRequest(String::from(
+                "Invalid temporary policy file",
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    if destination.exists() {
+        fs::remove_file(&destination)?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&destination)?;
+    file.write_all(script_bytes)?;
+    Ok(destination)
+}
+
+#[post("/fwcloud_script/temporary")]
+async fn upload_temporary(
+    mut payload: web::Payload,
+    cfg: web::Data<Arc<Config>>,
+) -> Result<HttpResponse> {
+    let mut script_bytes = Vec::new();
+    while let Some(chunk) = payload.next().await {
+        let chunk = chunk.map_err(|error| FwcError::BadRequest(error.to_string()))?;
+        script_bytes.extend_from_slice(&chunk);
+    }
+    if script_bytes.is_empty() {
+        return Err(FwcError::AtLeastOneFile);
+    }
+
+    let path;
+    // Mutex scope start.
+    {
+        debug!("Locking script mutex (thread id: {})", thread_id::get());
+        let mutex = Arc::clone(&cfg.mutex.fwcloud_script);
+        let _mutex_data = mutex.lock().await;
+        debug!("Script mutex locked (thread id: {})", thread_id::get());
+        path = write_temporary_policy(&cfg.fwcloud_script_paths, &script_bytes)?;
+        debug!("Releasing script mutex (thread id: {})", thread_id::get());
+    } // End of mutex scope.
+    Ok(HttpResponse::Ok().json(TemporaryPolicyResponse {
+        path: path.to_string_lossy().to_string(),
+    }))
+}
 
 #[derive(Serialize)]
 pub struct PolicyScriptBackup {
@@ -228,13 +322,13 @@ fn policy_script_dates(path: &Path) -> Result<Option<(String, String)>> {
             installation_date = Some(value.trim_matches('"').to_string());
         }
 
-        if compilation_date.is_some() && installation_date.is_some() {
-            let compilation_date = compilation_date.unwrap();
-            let installation_date = installation_date.unwrap();
+        if let (Some(compilation_date), Some(installation_date)) =
+            (&compilation_date, &installation_date)
+        {
             if compilation_date.is_empty() || installation_date.is_empty() {
                 return Ok(None);
             }
-            return Ok(Some((compilation_date, installation_date)));
+            return Ok(Some((compilation_date.clone(), installation_date.clone())));
         }
     }
 
@@ -275,6 +369,34 @@ fn policy_script_path(path: &str, script_paths: &[String]) -> Option<std::path::
     })
 }
 
+fn temporary_policy_path(path: &str, script_paths: &[String]) -> Option<std::path::PathBuf> {
+    let path = Path::new(path);
+    if path.file_name()?.to_str()? != TEMPORARY_POLICY_NAME
+        || !fs::symlink_metadata(path).ok()?.file_type().is_file()
+    {
+        return None;
+    }
+
+    let path = path.canonicalize().ok()?;
+    let parent = path.parent()?;
+    let allowed_directory = script_paths.iter().any(|script_path| {
+        Path::new(script_path)
+            .parent()
+            .and_then(|directory| directory.canonicalize().ok())
+            .as_deref()
+            == Some(parent)
+    });
+    let active_script = script_paths
+        .iter()
+        .filter_map(|script_path| Path::new(script_path).canonicalize().ok())
+        .any(|active| active == path);
+    if allowed_directory && !active_script {
+        Some(path)
+    } else {
+        None
+    }
+}
+
 fn policy_script_content(path: &Path) -> Result<PolicyScriptContent> {
     Ok(PolicyScriptContent {
         content: fs::read_to_string(path)?,
@@ -294,7 +416,17 @@ fn policy_script_diff(file1: &Path, file2: &Path) -> Result<PolicyScriptComparis
 
 #[get("/fwcloud_script/history")]
 async fn history(cfg: web::Data<Arc<Config>>) -> Result<HttpResponse> {
-    Ok(HttpResponse::Ok().json(policy_script_backups(&cfg.fwcloud_script_paths)?))
+    let backups;
+    // Mutex scope start.
+    {
+        debug!("Locking script mutex (thread id: {})", thread_id::get());
+        let mutex = Arc::clone(&cfg.mutex.fwcloud_script);
+        let _mutex_data = mutex.lock().await;
+        debug!("Script mutex locked (thread id: {})", thread_id::get());
+        backups = policy_script_backups(&cfg.fwcloud_script_paths)?;
+        debug!("Releasing script mutex (thread id: {})", thread_id::get());
+    } // End of mutex scope.
+    Ok(HttpResponse::Ok().json(backups))
 }
 
 #[post("/fwcloud_script/cleanup")]
@@ -306,7 +438,16 @@ async fn cleanup(
         .ok()
         .filter(|date| date.format("%Y-%m-%dT%H:%M:%SZ").to_string() == request.cutoff)
         .ok_or_else(|| FwcError::BadRequest(String::from("Invalid cleanup cutoff")))?;
-    let deleted_count = cleanup_policy_script_backups(&cfg.fwcloud_script_paths, cutoff)?;
+    let deleted_count;
+    // Mutex scope start.
+    {
+        debug!("Locking script mutex (thread id: {})", thread_id::get());
+        let mutex = Arc::clone(&cfg.mutex.fwcloud_script);
+        let _mutex_data = mutex.lock().await;
+        debug!("Script mutex locked (thread id: {})", thread_id::get());
+        deleted_count = cleanup_policy_script_backups(&cfg.fwcloud_script_paths, cutoff)?;
+        debug!("Releasing script mutex (thread id: {})", thread_id::get());
+    } // End of mutex scope.
 
     Ok(HttpResponse::Ok().json(PolicyScriptCleanupResponse { deleted_count }))
 }
@@ -316,10 +457,19 @@ async fn content(
     request: web::Json<PolicyScriptContentRequest>,
     cfg: web::Data<Arc<Config>>,
 ) -> Result<HttpResponse> {
-    let path = policy_script_path(&request.file, &cfg.fwcloud_script_paths)
-        .ok_or_else(|| FwcError::BadRequest(String::from("Invalid policy script path")))?;
-
-    Ok(HttpResponse::Ok().json(policy_script_content(&path)?))
+    let script_content;
+    // Mutex scope start.
+    {
+        debug!("Locking script mutex (thread id: {})", thread_id::get());
+        let mutex = Arc::clone(&cfg.mutex.fwcloud_script);
+        let _mutex_data = mutex.lock().await;
+        debug!("Script mutex locked (thread id: {})", thread_id::get());
+        let path = policy_script_path(&request.file, &cfg.fwcloud_script_paths)
+            .ok_or_else(|| FwcError::BadRequest(String::from("Invalid policy script path")))?;
+        script_content = policy_script_content(&path)?;
+        debug!("Releasing script mutex (thread id: {})", thread_id::get());
+    } // End of mutex scope.
+    Ok(HttpResponse::Ok().json(script_content))
 }
 
 #[post("/fwcloud_script/diff")]
@@ -327,12 +477,42 @@ async fn diff(
     request: web::Json<PolicyScriptComparisonRequest>,
     cfg: web::Data<Arc<Config>>,
 ) -> Result<HttpResponse> {
-    let file1 = policy_script_path(&request.file1, &cfg.fwcloud_script_paths)
-        .ok_or_else(|| FwcError::BadRequest(String::from("Invalid policy script path")))?;
-    let file2 = policy_script_path(&request.file2, &cfg.fwcloud_script_paths)
-        .ok_or_else(|| FwcError::BadRequest(String::from("Invalid policy script path")))?;
+    let comparison;
+    // Mutex scope start.
+    {
+        debug!("Locking script mutex (thread id: {})", thread_id::get());
+        let mutex = Arc::clone(&cfg.mutex.fwcloud_script);
+        let _mutex_data = mutex.lock().await;
+        debug!("Script mutex locked (thread id: {})", thread_id::get());
+        let file1 = policy_script_path(&request.file1, &cfg.fwcloud_script_paths)
+            .or_else(|| temporary_policy_path(&request.file1, &cfg.fwcloud_script_paths))
+            .ok_or_else(|| FwcError::BadRequest(String::from("Invalid policy script path")))?;
+        let file2 = policy_script_path(&request.file2, &cfg.fwcloud_script_paths)
+            .or_else(|| temporary_policy_path(&request.file2, &cfg.fwcloud_script_paths))
+            .ok_or_else(|| FwcError::BadRequest(String::from("Invalid policy script path")))?;
+        comparison = policy_script_diff(&file1, &file2)?;
+        debug!("Releasing script mutex (thread id: {})", thread_id::get());
+    } // End of mutex scope.
+    Ok(HttpResponse::Ok().json(comparison))
+}
 
-    Ok(HttpResponse::Ok().json(policy_script_diff(&file1, &file2)?))
+#[delete("/fwcloud_script/temporary")]
+async fn delete_temporary(
+    request: web::Json<PolicyScriptContentRequest>,
+    cfg: web::Data<Arc<Config>>,
+) -> Result<HttpResponse> {
+    // Mutex scope start.
+    {
+        debug!("Locking script mutex (thread id: {})", thread_id::get());
+        let mutex = Arc::clone(&cfg.mutex.fwcloud_script);
+        let _mutex_data = mutex.lock().await;
+        debug!("Script mutex locked (thread id: {})", thread_id::get());
+        let path = temporary_policy_path(&request.file, &cfg.fwcloud_script_paths)
+            .ok_or_else(|| FwcError::BadRequest(String::from("Invalid temporary policy path")))?;
+        fs::remove_file(path)?;
+        debug!("Releasing script mutex (thread id: {})", thread_id::get());
+    } // End of mutex scope.
+    Ok(HttpResponse::Ok().finish())
 }
 
 #[post("/fwcloud_script/recover")]
@@ -341,14 +521,23 @@ async fn recover(
     cfg: web::Data<Arc<Config>>,
     http_request: HttpRequest,
 ) -> Result<HttpResponse> {
-    let _guard = cfg.mutex.fwcloud_script.lock().await;
-    HttpFiles::restore_named_policy(
-        cfg.as_ref(),
-        &request.script_path,
-        &request.backup_name,
-        request.ws_id,
-        structured_policy_progress(&http_request),
-    )
+    let res;
+    // Mutex scope start.
+    {
+        debug!("Locking script mutex (thread id: {})", thread_id::get());
+        let mutex = Arc::clone(&cfg.mutex.fwcloud_script);
+        let _mutex_data = mutex.lock().await;
+        debug!("Script mutex locked (thread id: {})", thread_id::get());
+        res = HttpFiles::restore_named_policy(
+            cfg.as_ref(),
+            &request.script_path,
+            &request.backup_name,
+            request.ws_id,
+            structured_policy_progress(&http_request),
+        )?;
+        debug!("Releasing script mutex (thread id: {})", thread_id::get());
+    } // End of mutex scope.
+    Ok(res)
 }
 
 #[post("/fwcloud_script/upload")]
@@ -474,6 +663,173 @@ mod tests {
     }
 
     #[actix_web::test]
+    async fn temporary_upload_replaces_only_the_temporary_policy() {
+        use actix_web::{http::StatusCode, test, App};
+
+        let directory = create_tmp_dir();
+        let active = directory.join("fwcloud.sh");
+        let temporary = directory.join(TEMPORARY_POLICY_NAME);
+        fs::write(&active, "installed").unwrap();
+        fs::write(&temporary, "abandoned").unwrap();
+        let cfg = Config::policy_test_config(vec![active.to_string_lossy().to_string()]);
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::new(cfg)))
+                .service(upload_temporary),
+        )
+        .await;
+        let request = test::TestRequest::post()
+            .uri("/fwcloud_script/temporary")
+            .set_payload("new compilation")
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = test::read_body_json(response).await;
+        assert_eq!(body["path"], temporary.to_string_lossy().as_ref());
+        assert_eq!(fs::read_to_string(&temporary).unwrap(), "new compilation");
+        assert_eq!(fs::read_to_string(&active).unwrap(), "installed");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[actix_web::test]
+    async fn temporary_upload_accepts_policies_larger_than_ten_mib() {
+        use actix_web::{http::StatusCode, test, App};
+
+        let directory = create_tmp_dir();
+        let active = directory.join("fwcloud.sh");
+        fs::write(&active, "installed").unwrap();
+        let cfg = Config::policy_test_config(vec![active.to_string_lossy().to_string()]);
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::new(cfg)))
+                .service(upload_temporary),
+        )
+        .await;
+        let script = vec![b'x'; 10_485_761];
+        let request = test::TestRequest::post()
+            .uri("/fwcloud_script/temporary")
+            .set_payload(script.clone())
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            fs::read(directory.join(TEMPORARY_POLICY_NAME)).unwrap(),
+            script
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn temporary_upload_rejects_missing_active_and_unsafe_destination() {
+        use std::os::unix::fs::symlink;
+
+        let directory = create_tmp_dir();
+        let active = directory.join("fwcloud.sh");
+        let temporary = directory.join(TEMPORARY_POLICY_NAME);
+        let paths = vec![active.to_string_lossy().to_string()];
+        assert!(write_temporary_policy(&paths, b"new").is_err());
+        fs::write(&active, "installed").unwrap();
+        symlink(&active, &temporary).unwrap();
+        assert!(write_temporary_policy(&paths, b"new").is_err());
+        assert_eq!(fs::read_to_string(&active).unwrap(), "installed");
+        fs::remove_file(&temporary).unwrap();
+        let active_with_temporary_name = vec![temporary.to_string_lossy().to_string()];
+        fs::write(&temporary, "installed").unwrap();
+        assert!(write_temporary_policy(&active_with_temporary_name, b"new").is_err());
+        assert_eq!(fs::read_to_string(&temporary).unwrap(), "installed");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[actix_web::test]
+    async fn temporary_policy_can_be_compared_and_removed_without_touching_history() {
+        use actix_web::{http::StatusCode, test, App};
+        use serde_json::json;
+
+        let directory = create_tmp_dir();
+        let active = directory.join("fwcloud.sh");
+        let backup = directory.join("fwcloud-20261118120000.sh");
+        let temporary = directory.join(TEMPORARY_POLICY_NAME);
+        write_policy(&active, Some("date"), Some("date"));
+        write_policy(&backup, Some("date"), Some("date"));
+        fs::write(&temporary, "uninstalled compilation\n").unwrap();
+        let cfg = Config::policy_test_config(vec![active.to_string_lossy().to_string()]);
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::new(cfg)))
+                .service(diff)
+                .service(content)
+                .service(delete_temporary),
+        )
+        .await;
+        let request = test::TestRequest::post()
+            .uri("/fwcloud_script/diff")
+            .set_json(json!({"file1": active, "file2": temporary}))
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = test::read_body_json(response).await;
+        assert!(body["diff"]
+            .as_str()
+            .unwrap()
+            .contains("uninstalled compilation"));
+
+        for path in [&active, &backup] {
+            let request = test::TestRequest::delete()
+                .uri("/fwcloud_script/temporary")
+                .set_json(json!({"file": path}))
+                .to_request();
+            assert_eq!(
+                test::call_service(&app, request).await.status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let request = test::TestRequest::post()
+            .uri("/fwcloud_script/content")
+            .set_json(json!({"file": temporary}))
+            .to_request();
+        assert_eq!(
+            test::call_service(&app, request).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let request = test::TestRequest::delete()
+            .uri("/fwcloud_script/temporary")
+            .set_json(json!({"file": temporary}))
+            .to_request();
+        assert_eq!(
+            test::call_service(&app, request).await.status(),
+            StatusCode::OK
+        );
+        assert!(!temporary.exists());
+        assert!(active.is_file());
+        assert!(backup.is_file());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn temporary_policy_path_rejects_symlinks_outside_directories_and_active_paths() {
+        use std::os::unix::fs::symlink;
+
+        let directory = create_tmp_dir();
+        let other_directory = create_tmp_dir();
+        let active = directory.join("fwcloud.sh");
+        let temporary = directory.join(TEMPORARY_POLICY_NAME);
+        let outside = other_directory.join(TEMPORARY_POLICY_NAME);
+        fs::write(&active, "installed").unwrap();
+        fs::write(&outside, "outside").unwrap();
+        let paths = vec![active.to_string_lossy().to_string()];
+        assert!(temporary_policy_path(&outside.to_string_lossy(), &paths).is_none());
+        symlink(&outside, &temporary).unwrap();
+        assert!(temporary_policy_path(&temporary.to_string_lossy(), &paths).is_none());
+        fs::remove_file(&temporary).unwrap();
+        fs::write(&temporary, "active").unwrap();
+        let active_temporary = vec![temporary.to_string_lossy().to_string()];
+        assert!(temporary_policy_path(&temporary.to_string_lossy(), &active_temporary).is_none());
+        fs::remove_dir_all(directory).unwrap();
+        fs::remove_dir_all(other_directory).unwrap();
+    }
+
+    #[actix_web::test]
     async fn cleanup_route_validates_cutoff_and_reports_deletion_counts() {
         use actix_web::{http::StatusCode, test, App};
         use serde_json::json;
@@ -518,6 +874,92 @@ mod tests {
             assert_eq!(body, json!({ "deleted_count": expected }));
         }
         fs::remove_dir_all(tmp_dir).unwrap();
+    }
+
+    #[actix_web::test]
+    async fn cleanup_waits_for_policy_script_mutex() {
+        use actix_web::{http::StatusCode, test, App};
+        use serde_json::json;
+        use std::time::Duration;
+
+        let directory = create_tmp_dir();
+        let backup = directory.join("fwcloud-20250101120000.sh");
+        fs::write(&backup, "script").unwrap();
+        let cfg = Arc::new(Config::policy_test_config(vec![directory
+            .join("fwcloud.sh")
+            .to_string_lossy()
+            .to_string()]));
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::clone(&cfg)))
+                .service(cleanup),
+        )
+        .await;
+        let guard = cfg.mutex.fwcloud_script.lock().await;
+        let request = test::TestRequest::post()
+            .uri("/fwcloud_script/cleanup")
+            .set_json(json!({ "cutoff": "2026-01-01T00:00:00Z" }))
+            .to_request();
+        let response = test::call_service(&app, request);
+        tokio::pin!(response);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), &mut response)
+                .await
+                .is_err()
+        );
+        assert!(backup.exists());
+        drop(guard);
+        assert_eq!(response.await.status(), StatusCode::OK);
+        assert!(!backup.exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[actix_web::test]
+    async fn policy_script_reads_wait_for_policy_script_mutex() {
+        use actix_web::{http::StatusCode, test, App};
+        use serde_json::json;
+        use std::time::Duration;
+
+        let directory = create_tmp_dir();
+        let active = directory.join("fwcloud.sh");
+        write_policy(&active, Some("date"), Some("date"));
+        let cfg = Arc::new(Config::policy_test_config(vec![active
+            .to_string_lossy()
+            .to_string()]));
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::clone(&cfg)))
+                .service(history)
+                .service(content)
+                .service(diff),
+        )
+        .await;
+        let requests = [
+            test::TestRequest::get()
+                .uri("/fwcloud_script/history")
+                .to_request(),
+            test::TestRequest::post()
+                .uri("/fwcloud_script/content")
+                .set_json(json!({ "file": active }))
+                .to_request(),
+            test::TestRequest::post()
+                .uri("/fwcloud_script/diff")
+                .set_json(json!({ "file1": active, "file2": active }))
+                .to_request(),
+        ];
+        for request in requests {
+            let guard = cfg.mutex.fwcloud_script.lock().await;
+            let response = test::call_service(&app, request);
+            tokio::pin!(response);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(25), &mut response)
+                    .await
+                    .is_err()
+            );
+            drop(guard);
+            assert_eq!(response.await.status(), StatusCode::OK);
+        }
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[actix_web::test]
