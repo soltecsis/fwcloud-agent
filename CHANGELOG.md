@@ -10,11 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Expose installed and historical policy scripts with compilation and installation dates, including operations to view and compare eligible scripts and validation of backup names.
 - Support API-assigned policy backup names and a recovery endpoint for coordinated cluster installations.
 - Stream identified policy installation and recovery phases, including backup and recovery progress and final output without a trailing newline, so the API can synchronize progress and completion.
+- Remove expired policy script backups through a dedicated cleanup endpoint while preserving installed scripts.
+- Upload a policy script temporarily without installing it, compare it with an installed script, and remove it after comparison.
 
 ## Fixed
 - Accept dots in OpenVPN and WireGuard systemd service instance names.
 - Report the correct package name when a plugin dependency is already installed.
 - Remove the unused Actix cookie feature and update the URL dependency to address security advisories.
+- Update `serde_json` to address security advisories and replace yanked versions of `serde` and `pin-project-lite`.
+- Serialize policy script file operations to prevent simultaneous changes during individual operations.
 
 
 ## [2.2.3] - 2026-08-26

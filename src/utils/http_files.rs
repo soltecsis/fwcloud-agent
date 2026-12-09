@@ -453,13 +453,7 @@ impl HttpFiles {
 
     fn push_stream_message(&self, cfg: &Config, kind: &str, message: &str) {
         if !self.structured_policy_progress {
-            self.push_policy_frame(
-                cfg,
-                serde_json::json!({
-                    "fwcloud_agent_progress": true, "type": kind, "message": message,
-                })
-                .to_string(),
-            );
+            self.push_policy_frame(cfg, message.to_owned());
             return;
         }
         self.push_policy_frame(
@@ -790,6 +784,28 @@ mod tests {
     }
 
     #[test]
+    fn legacy_progress_messages_are_plain_text() {
+        let cfg = Config::policy_test_config(vec![]);
+        let ws = FwcAgentWs::new(cfg.ws_map.clone());
+        let mut files = HttpFiles::new(cfg.tmp_dir, false);
+        files.ws_id = ws.get_id();
+        let phase = files.start_policy_phase(&cfg, "backup");
+        files.push_policy_message(&cfg, &phase, "info", "Checking previous firewall script");
+        files.push_stream_error(&cfg, String::from("ERROR: Policy start failed"));
+        files.end_policy_phase(&cfg, &phase, false);
+        files.finish_websocket(&cfg);
+        let data = ws.data.lock().unwrap();
+        assert!(data.finished);
+        assert_eq!(
+            data.lines,
+            [
+                "Checking previous firewall script",
+                "ERROR: Policy start failed"
+            ]
+        );
+    }
+
+    #[test]
     fn recovery_messages_have_no_final_period_in_both_protocols() {
         for structured in [false, true] {
             let tmp_dir = create_tmp_dir();
@@ -810,21 +826,19 @@ mod tests {
             )
             .unwrap();
             let data = ws.data.lock().unwrap();
-            let messages: Vec<_> = data
-                .lines
-                .iter()
-                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                .collect();
             for expected in [
                 "Restoring previous firewall policy",
                 "Previous policy restored",
             ] {
-                assert!(messages.iter().any(|frame| frame["message"] == expected
-                    && if structured {
-                        frame["kind"] == "info"
-                    } else {
-                        frame["type"] == "info"
-                    }));
+                assert!(data.lines.iter().any(|line| if structured {
+                    serde_json::from_str::<serde_json::Value>(line)
+                        .ok()
+                        .is_some_and(|frame| {
+                            frame["message"] == expected && frame["kind"] == "info"
+                        })
+                } else {
+                    line == expected
+                }));
             }
             assert!(data.lines.iter().any(|line| if structured {
                 serde_json::from_str::<serde_json::Value>(line)
@@ -864,9 +878,15 @@ mod tests {
         assert!(data
             .lines
             .iter()
-            .any(|line| serde_json::from_str::<serde_json::Value>(line)
-                .ok()
-                .is_some_and(|frame| frame["fwcloud_agent_progress"] == true)));
+            .any(|line| line == "Restoring previous firewall policy"));
+        assert!(data
+            .lines
+            .iter()
+            .any(|line| line == "Previous policy restored"));
+        assert!(!data
+            .lines
+            .iter()
+            .any(|line| line.contains("fwcloud_agent_progress")));
         assert!(!data
             .lines
             .iter()
