@@ -62,6 +62,25 @@ mod tests {
     use validator::Validate;
 
     #[test]
+    fn validates_crowdsec_firewall_bouncer_service() {
+        for service in ["crowdsec", "crowdsec-firewall-bouncer"] {
+            let request = Systemctl {
+                command: "restart".to_string(),
+                service: service.to_string(),
+            };
+            assert!(request.validate().is_ok(), "{}", service);
+        }
+
+        for service in ["crowdsec-firewall-bouncer-extra", "crowdsec-firewall-bouncer;id"] {
+            let request = Systemctl {
+                command: "restart".to_string(),
+                service: service.to_string(),
+            };
+            assert!(request.validate().is_err(), "{}", service);
+        }
+    }
+
+    #[test]
     fn validates_openvpn_service_names() {
         for service in [
             "openvpn@firewall1",
