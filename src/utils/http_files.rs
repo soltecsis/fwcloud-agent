@@ -1211,6 +1211,47 @@ mod tests {
     }
 
     #[test]
+    fn crowdsec_policy_contract_covers_deployment_cases() {
+        for (backend, statistics) in [
+            (None, None),
+            (None, Some("true")),
+            (Some("nftables"), Some("true")),
+            (Some("iptables"), Some("true")),
+        ] {
+            let mut files = HttpFiles::new("", false);
+            files.crowdsec_backend = backend.map(str::to_owned);
+            files.crowdsec_reset_statistics = statistics.map(str::to_owned);
+            assert!(files.check_crowdsec_policy_options().is_ok());
+            assert_eq!(
+                files.requested_crowdsec_backend().is_some(),
+                backend.is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn policy_success_body_keeps_backup_for_all_crowdsec_outcomes() {
+        let mut files = HttpFiles::new("", false);
+        files.policy_backup_name = Some(String::from("fwcloud-20261116153045.sh"));
+        let backup = PolicyBackup {
+            script_path: String::from("/tmp/fwcloud.sh"),
+            backup_path: PathBuf::from("/tmp/fwcloud-20261116153045.sh"),
+        };
+        for statistics in ["completed", "failed"] {
+            for bouncer in ["configured", "pending", "failed"] {
+                let body = files
+                    .policy_success_body(Some(&backup), Some(statistics), Some(bouncer))
+                    .unwrap();
+                assert_eq!(body["backup_name"], "fwcloud-20261116153045.sh");
+                assert_eq!(body["script_path"], "/tmp/fwcloud.sh");
+                assert_eq!(body["recovery_status"], "not_needed");
+                assert_eq!(body["crowdsec"]["statistics_reset"], statistics);
+                assert_eq!(body["crowdsec"]["bouncer_configuration"], bouncer);
+            }
+        }
+    }
+
+    #[test]
     fn crowdsec_policy_options_validate_requests() {
         let mut files = HttpFiles::new("", false);
         assert!(files.check_crowdsec_policy_options().is_ok());
