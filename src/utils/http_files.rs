@@ -32,9 +32,9 @@ use std::{io::Write, os::unix::prelude::PermissionsExt};
 use uuid::Uuid;
 use validator::Validate;
 
+use crate::config::Config;
 use crate::errors::{FwcError, Result};
 use crate::utils::cmd::{run_cmd, run_cmd_ws, run_policy_cmd_ws, PolicyPhase};
-use crate::{config::Config, crowdsec::models::CrowdSecFirewallBackend};
 
 use super::ws::WsData;
 
@@ -96,8 +96,6 @@ pub struct HttpFiles {
     n_files: u32,
     ws_id: Uuid,
     ws_id_buf: String,
-    allow_crowdsec_backend: bool,
-    crowdsec_backend_buf: String,
     policy_backup_name: Option<String>,
     accept_policy_backup_name: bool,
     structured_policy_progress: bool,
@@ -181,8 +179,6 @@ impl HttpFiles {
             n_files: 0,
             ws_id: Uuid::nil(),
             ws_id_buf: String::from(""),
-            allow_crowdsec_backend: false,
-            crowdsec_backend_buf: String::from(""),
             policy_backup_name: None,
             accept_policy_backup_name: false,
             structured_policy_progress: false,
@@ -211,9 +207,7 @@ impl HttpFiles {
         if let Err(error) = &result {
             self.push_stream_error(cfg, error.to_string());
         }
-        if !matches!(&result, Ok(response) if response.status().is_success()) {
-            self.finish_websocket(cfg);
-        }
+        self.finish_websocket(cfg);
         result
     }
 
@@ -223,7 +217,6 @@ impl HttpFiles {
         cfg: &web::Data<Arc<Config>>,
     ) -> Result<HttpResponse> {
         self.expected_files = 1;
-        self.allow_crowdsec_backend = true;
         self.accept_policy_backup_name = true;
         self.extract_multipart_data(payload).await?;
         self.check_data()?;
@@ -303,22 +296,6 @@ impl HttpFiles {
         }
 
         Ok(res)
-    }
-
-    pub fn crowdsec_backend(&self) -> Result<Option<CrowdSecFirewallBackend>> {
-        match self.crowdsec_backend_buf.as_str() {
-            "" => Ok(None),
-            "iptables" => Ok(Some(CrowdSecFirewallBackend::Iptables)),
-            "nftables" => Ok(Some(CrowdSecFirewallBackend::Nftables)),
-            _ => Err(FwcError::crowdsec(
-                crate::crowdsec::errors::BOUNCER_INVALID,
-                "Invalid CrowdSec Firewall Bouncer backend",
-            )),
-        }
-    }
-
-    pub fn websocket_id(&self) -> Option<Uuid> {
-        (self.ws_id != Uuid::nil()).then_some(self.ws_id)
     }
 
     pub(crate) fn valid_policy_backup_name(name: &str) -> bool {
@@ -447,7 +424,7 @@ impl HttpFiles {
         }
     }
 
-    pub(crate) fn start_policy_phase(&self, cfg: &Config, name: &'static str) -> PolicyPhase {
+    fn start_policy_phase(&self, cfg: &Config, name: &'static str) -> PolicyPhase {
         let phase = PolicyPhase {
             stream_id: self.ws_id,
             phase_id: Uuid::new_v4(),
@@ -459,7 +436,7 @@ impl HttpFiles {
         phase
     }
 
-    pub(crate) fn end_policy_phase(&self, cfg: &Config, phase: &PolicyPhase, success: bool) {
+    fn end_policy_phase(&self, cfg: &Config, phase: &PolicyPhase, success: bool) {
         let status = if success { "success" } else { "failed" };
         if self.structured_policy_progress {
             self.push_policy_frame(cfg, phase.frame("phase_end", None, Some(status)));
@@ -497,7 +474,7 @@ impl HttpFiles {
         self.push_stream_message(cfg, "error", &message);
     }
 
-    pub(crate) fn finish_websocket(&self, cfg: &Config) {
+    fn finish_websocket(&self, cfg: &Config) {
         if self.ws_id == Uuid::nil() {
             return;
         }
@@ -632,8 +609,6 @@ impl HttpFiles {
             &mut self.perms
         } else if name == "ws_id" {
             &mut self.ws_id_buf
-        } else if name == "crowdsec_backend" && self.allow_crowdsec_backend {
-            &mut self.crowdsec_backend_buf
         } else if name == "backup_name" && self.accept_policy_backup_name {
             self.policy_backup_name.get_or_insert_with(String::new)
         } else {
@@ -1067,17 +1042,6 @@ mod tests {
         item.perms = String::from("650");
         item.perms_to_u32();
         assert_eq!(item.perms_u32, 424);
-    }
-
-    #[test]
-    fn returns_the_optional_websocket_identifier() {
-        let mut item = HttpFiles::new("", false);
-
-        assert_eq!(item.websocket_id(), None);
-
-        let ws_id = Uuid::new_v4();
-        item.ws_id = ws_id;
-        assert_eq!(item.websocket_id(), Some(ws_id));
     }
 
     #[test]

@@ -36,15 +36,8 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
+use crate::config::Config;
 use crate::utils::http_files::HttpFiles;
-use crate::{
-    config::Config,
-    crowdsec::{
-        bouncers,
-        progress::{CrowdSecProgress, CrowdSecProgressMessageType},
-    },
-    workers::crowdsec_firewall_bouncer_statistics::CrowdSecFirewallBouncerStatisticsCollector,
-};
 
 use crate::errors::{FwcError, Result};
 
@@ -544,7 +537,6 @@ async fn recover(
 async fn upload_and_run(
     payload: Multipart,
     cfg: web::Data<Arc<Config>>,
-    statistics: web::Data<CrowdSecFirewallBouncerStatisticsCollector>,
     request: HttpRequest,
 ) -> Result<HttpResponse> {
     let res: HttpResponse;
@@ -556,42 +548,10 @@ async fn upload_and_run(
         let _mutex_data = mutex.lock().await;
         debug!("Script mutex locked (thread id: {})", thread_id::get());
 
-        let crowdsec_mutex = Arc::clone(&cfg.mutex.crowdsec);
-        let _crowdsec_mutex_data = crowdsec_mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
-
-        let structured = structured_policy_progress(&request);
-        let mut files =
-            HttpFiles::new(cfg.tmp_dir, false).with_structured_policy_progress(structured);
-        res = files.fwcloud_script(payload, &cfg).await?;
-        if !res.status().is_success() {
-            return Ok(res);
-        }
-        let reconciliation: Result<()> = async {
-            statistics.reset_after_policy_load()?;
-            if let Some(backend) = files.crowdsec_backend()? {
-                let phase = files.start_policy_phase(&cfg, "crowdsec_reconciliation");
-                let result = async {
-                    let progress = CrowdSecProgress::for_policy(&cfg, files.websocket_id(), phase, structured)?;
-                    debug!("Reconciling CrowdSec Firewall Bouncer after FWCloud policy deployment ({:?})", backend);
-                    let result = bouncers::reconcile_after_policy_deployment(backend, Some(&progress)).await;
-                    if result.is_err() {
-                        progress.typed_message(CrowdSecProgressMessageType::Error, "CrowdSec Firewall Bouncer reconciliation failed");
-                    }
-                    Ok::<_, FwcError>((progress, result))
-                }.await;
-                match result {
-                    Ok((progress, result)) => {
-                        files.end_policy_phase(&cfg, progress.policy_phase(), result.is_ok());
-                        result?;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok(())
-        }.await;
-        files.finish_websocket(&cfg);
-        reconciliation?;
+        res = HttpFiles::new(cfg.tmp_dir, false)
+            .with_structured_policy_progress(structured_policy_progress(&request))
+            .fwcloud_script(payload, &cfg)
+            .await?;
 
         debug!("Releasing script mutex (thread id: {})", thread_id::get());
     } // End of mutex scope.
