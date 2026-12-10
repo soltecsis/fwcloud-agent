@@ -98,6 +98,8 @@ pub struct HttpFiles {
     ws_id_buf: String,
     policy_backup_name: Option<String>,
     accept_policy_backup_name: bool,
+    crowdsec_backend: Option<String>,
+    crowdsec_reset_statistics: Option<String>,
     structured_policy_progress: bool,
 }
 
@@ -181,6 +183,8 @@ impl HttpFiles {
             ws_id_buf: String::from(""),
             policy_backup_name: None,
             accept_policy_backup_name: false,
+            crowdsec_backend: None,
+            crowdsec_reset_statistics: None,
             structured_policy_progress: false,
         }
     }
@@ -193,6 +197,7 @@ impl HttpFiles {
     pub async fn files_upload(&mut self, payload: Multipart) -> Result<()> {
         self.extract_multipart_data(payload).await?;
         self.check_data()?;
+
         self.move_tmp_files()?;
 
         Ok(())
@@ -220,6 +225,7 @@ impl HttpFiles {
         self.accept_policy_backup_name = true;
         self.extract_multipart_data(payload).await?;
         self.check_data()?;
+        self.check_crowdsec_policy_options()?;
 
         if let Some(name) = &self.policy_backup_name {
             if !Self::valid_policy_backup_name(name) {
@@ -303,6 +309,31 @@ impl HttpFiles {
             && name.starts_with("fwcloud-")
             && name.ends_with(".sh")
             && name.as_bytes()[8..22].iter().all(u8::is_ascii_digit)
+    }
+
+    fn check_crowdsec_policy_options(&self) -> Result<()> {
+        match self.crowdsec_backend.as_deref() {
+            None => {}
+            Some("iptables" | "nftables") => {
+                return Err(FwcError::BadRequest(String::from(
+                    "CrowdSec Firewall Bouncer configuration is not available yet",
+                )));
+            }
+            Some(_) => {
+                return Err(FwcError::BadRequest(String::from(
+                    "Invalid CrowdSec Firewall Bouncer backend",
+                )));
+            }
+        }
+        match self.crowdsec_reset_statistics.as_deref() {
+            None | Some("false") => Ok(()),
+            Some("true") => Err(FwcError::BadRequest(String::from(
+                "CrowdSec statistics reset is not available yet",
+            ))),
+            Some(_) => Err(FwcError::BadRequest(String::from(
+                "Invalid CrowdSec statistics reset option",
+            ))),
+        }
     }
 
     fn backup_policy_script(&self, cfg: &Config) -> Result<Option<PolicyBackup>> {
@@ -611,6 +642,11 @@ impl HttpFiles {
             &mut self.ws_id_buf
         } else if name == "backup_name" && self.accept_policy_backup_name {
             self.policy_backup_name.get_or_insert_with(String::new)
+        } else if name == "crowdsec_backend" && self.accept_policy_backup_name {
+            self.crowdsec_backend.get_or_insert_with(String::new)
+        } else if name == "crowdsec_reset_statistics" && self.accept_policy_backup_name {
+            self.crowdsec_reset_statistics
+                .get_or_insert_with(String::new)
         } else {
             return Err(FwcError::NotAllowedParameter);
         };
@@ -1056,6 +1092,23 @@ mod tests {
             "fwcloud-2026111615304x.sh"
         ));
         assert!(!HttpFiles::valid_policy_backup_name(""));
+    }
+
+    #[test]
+    fn crowdsec_policy_options_reject_unimplemented_or_invalid_requests() {
+        let mut files = HttpFiles::new("", false);
+        assert!(files.check_crowdsec_policy_options().is_ok());
+        files.crowdsec_reset_statistics = Some(String::from("false"));
+        assert!(files.check_crowdsec_policy_options().is_ok());
+        files.crowdsec_reset_statistics = Some(String::from("true"));
+        assert!(files.check_crowdsec_policy_options().is_err());
+        files.crowdsec_reset_statistics = Some(String::from("invalid"));
+        assert!(files.check_crowdsec_policy_options().is_err());
+        files.crowdsec_reset_statistics = None;
+        for backend in ["iptables", "nftables", "invalid"] {
+            files.crowdsec_backend = Some(String::from(backend));
+            assert!(files.check_crowdsec_policy_options().is_err());
+        }
     }
 
     #[test]
