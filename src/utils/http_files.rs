@@ -301,13 +301,19 @@ impl HttpFiles {
             }
         };
 
-        if self.crowdsec_reset_statistics.as_deref() == Some("true") {
-            if let Err(error) = statistics.reset_after_policy_load() {
-                warn!("Unable to reset CrowdSec statistics after policy load: {error}");
+        let statistics_result = if self.crowdsec_reset_statistics.as_deref() == Some("true") {
+            match statistics.reset_after_policy_load() {
+                Ok(()) => Some("completed"),
+                Err(error) => {
+                    warn!("Unable to reset CrowdSec statistics after policy load: {error}");
+                    Some("failed")
+                }
             }
-        }
+        } else {
+            None
+        };
 
-        if let Some(backend) = self.requested_crowdsec_backend() {
+        let bouncer_result = if let Some(backend) = self.requested_crowdsec_backend() {
             let phase = self.start_policy_phase(cfg, "crowdsec_reconciliation");
             let result = async {
                 let _guard = cfg.mutex.crowdsec.lock().await;
@@ -335,21 +341,59 @@ impl HttpFiles {
             }
             .await;
             self.end_policy_phase(cfg, &phase, matches!(result, Ok(true)));
-            if let Err(error) = result {
-                warn!("Unable to configure CrowdSec Firewall Bouncer after policy load: {error}");
-                self.push_stream_info(cfg, "CrowdSec Firewall Bouncer configuration failed");
+            match result {
+                Ok(true) => Some("configured"),
+                Ok(false) => Some("pending"),
+                Err(error) => {
+                    warn!(
+                        "Unable to configure CrowdSec Firewall Bouncer after policy load: {error}"
+                    );
+                    self.push_stream_info(cfg, "CrowdSec Firewall Bouncer configuration failed");
+                    Some("failed")
+                }
             }
-        }
+        } else {
+            None
+        };
 
-        if self.policy_backup_name.is_some() {
-            return Ok(HttpResponse::Ok().json(serde_json::json!({
-                "backup_name": policy_backup.as_ref().map(|_| self.policy_backup_name.as_deref().unwrap()),
-                "script_path": policy_backup.as_ref().map(|backup| &backup.script_path),
-                "recovery_status": "not_needed",
-            })));
+        if let Some(body) =
+            self.policy_success_body(policy_backup.as_ref(), statistics_result, bouncer_result)
+        {
+            return Ok(HttpResponse::Ok().json(body));
         }
 
         Ok(res)
+    }
+
+    fn policy_success_body(
+        &self,
+        backup: Option<&PolicyBackup>,
+        statistics_result: Option<&str>,
+        bouncer_result: Option<&str>,
+    ) -> Option<serde_json::Value> {
+        let mut body = serde_json::Map::new();
+        if let Some(backup_name) = &self.policy_backup_name {
+            body.insert(
+                "backup_name".into(),
+                serde_json::json!(backup.map(|_| backup_name)),
+            );
+            body.insert(
+                "script_path".into(),
+                serde_json::json!(backup.map(|item| &item.script_path)),
+            );
+            body.insert("recovery_status".into(), serde_json::json!("not_needed"));
+        }
+        if statistics_result.is_some() || bouncer_result.is_some() {
+            let mut crowdsec = serde_json::Map::new();
+            if let Some(result) = statistics_result {
+                crowdsec.insert("statistics_reset".into(), serde_json::json!(result));
+            }
+            if let Some(result) = bouncer_result {
+                crowdsec.insert("bouncer_configuration".into(), serde_json::json!(result));
+            }
+            body.insert("crowdsec".into(), serde_json::Value::Object(crowdsec));
+        }
+        (!body.is_empty()).then_some(serde_json::Value::Object(body))
     }
 
     pub(crate) fn valid_policy_backup_name(name: &str) -> bool {
@@ -1141,6 +1185,29 @@ mod tests {
             "fwcloud-2026111615304x.sh"
         ));
         assert!(!HttpFiles::valid_policy_backup_name(""));
+    }
+
+    #[test]
+    fn policy_success_body_preserves_legacy_and_reports_requested_results() {
+        let mut files = HttpFiles::new("", false);
+        assert!(files.policy_success_body(None, None, None).is_none());
+
+        let body = files
+            .policy_success_body(None, Some("failed"), Some("pending"))
+            .unwrap();
+        assert_eq!(body["crowdsec"]["statistics_reset"], "failed");
+        assert_eq!(body["crowdsec"]["bouncer_configuration"], "pending");
+        assert!(body.get("backup_name").is_none());
+
+        files.policy_backup_name = Some(String::from("fwcloud-20261116153045.sh"));
+        let body = files
+            .policy_success_body(None, None, Some("configured"))
+            .unwrap();
+        assert!(body["backup_name"].is_null());
+        assert!(body["script_path"].is_null());
+        assert_eq!(body["recovery_status"], "not_needed");
+        assert_eq!(body["crowdsec"]["bouncer_configuration"], "configured");
+        assert!(body["crowdsec"].get("statistics_reset").is_none());
     }
 
     #[test]
