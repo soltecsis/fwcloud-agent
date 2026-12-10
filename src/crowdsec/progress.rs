@@ -108,12 +108,6 @@ impl CrowdSecProgress {
         Ok(progress)
     }
 
-    pub(crate) fn policy_phase(&self) -> &PolicyPhase {
-        self.policy_phase
-            .as_ref()
-            .expect("policy progress requires a phase")
-    }
-
     pub fn message(&self, message: &str) {
         let Some(ws_data) = &self.ws_data else {
             return;

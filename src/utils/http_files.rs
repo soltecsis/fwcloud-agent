@@ -33,6 +33,11 @@ use uuid::Uuid;
 use validator::Validate;
 
 use crate::config::Config;
+use crate::crowdsec::{
+    bouncers,
+    models::CrowdSecFirewallBackend,
+    progress::{CrowdSecProgress, CrowdSecProgressMessageType},
+};
 use crate::errors::{FwcError, Result};
 use crate::utils::cmd::{run_cmd, run_cmd_ws, run_policy_cmd_ws, PolicyPhase};
 use crate::workers::crowdsec_firewall_bouncer_statistics::CrowdSecFirewallBouncerStatisticsCollector;
@@ -302,6 +307,40 @@ impl HttpFiles {
             }
         }
 
+        if let Some(backend) = self.requested_crowdsec_backend() {
+            let phase = self.start_policy_phase(cfg, "crowdsec_reconciliation");
+            let result = async {
+                let _guard = cfg.mutex.crowdsec.lock().await;
+                crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+                let ws_id = (self.ws_id != Uuid::nil()).then_some(self.ws_id);
+                let progress = CrowdSecProgress::for_policy(
+                    cfg,
+                    ws_id,
+                    PolicyPhase {
+                        stream_id: phase.stream_id,
+                        phase_id: phase.phase_id,
+                        phase: phase.phase,
+                    },
+                    self.structured_policy_progress,
+                )?;
+                let configured =
+                    bouncers::reconcile_after_policy_deployment(backend, Some(&progress)).await?;
+                if !configured {
+                    progress.typed_message(
+                        CrowdSecProgressMessageType::Warning,
+                        "CrowdSec Firewall Bouncer configuration remains pending",
+                    );
+                }
+                Ok::<bool, FwcError>(configured)
+            }
+            .await;
+            self.end_policy_phase(cfg, &phase, matches!(result, Ok(true)));
+            if let Err(error) = result {
+                warn!("Unable to configure CrowdSec Firewall Bouncer after policy load: {error}");
+                self.push_stream_info(cfg, "CrowdSec Firewall Bouncer configuration failed");
+            }
+        }
+
         if self.policy_backup_name.is_some() {
             return Ok(HttpResponse::Ok().json(serde_json::json!({
                 "backup_name": policy_backup.as_ref().map(|_| self.policy_backup_name.as_deref().unwrap()),
@@ -323,11 +362,7 @@ impl HttpFiles {
     fn check_crowdsec_policy_options(&self) -> Result<()> {
         match self.crowdsec_backend.as_deref() {
             None => {}
-            Some("iptables" | "nftables") => {
-                return Err(FwcError::BadRequest(String::from(
-                    "CrowdSec Firewall Bouncer configuration is not available yet",
-                )));
-            }
+            Some("iptables" | "nftables") => {}
             Some(_) => {
                 return Err(FwcError::BadRequest(String::from(
                     "Invalid CrowdSec Firewall Bouncer backend",
@@ -339,6 +374,14 @@ impl HttpFiles {
             Some(_) => Err(FwcError::BadRequest(String::from(
                 "Invalid CrowdSec statistics reset option",
             ))),
+        }
+    }
+
+    fn requested_crowdsec_backend(&self) -> Option<CrowdSecFirewallBackend> {
+        match self.crowdsec_backend.as_deref() {
+            Some("iptables") => Some(CrowdSecFirewallBackend::Iptables),
+            Some("nftables") => Some(CrowdSecFirewallBackend::Nftables),
+            _ => None,
         }
     }
 
@@ -1111,10 +1154,13 @@ mod tests {
         files.crowdsec_reset_statistics = Some(String::from("invalid"));
         assert!(files.check_crowdsec_policy_options().is_err());
         files.crowdsec_reset_statistics = None;
-        for backend in ["iptables", "nftables", "invalid"] {
+        for backend in ["iptables", "nftables"] {
             files.crowdsec_backend = Some(String::from(backend));
-            assert!(files.check_crowdsec_policy_options().is_err());
+            assert!(files.check_crowdsec_policy_options().is_ok());
+            assert!(files.requested_crowdsec_backend().is_some());
         }
+        files.crowdsec_backend = Some(String::from("invalid"));
+        assert!(files.check_crowdsec_policy_options().is_err());
     }
 
     #[test]
