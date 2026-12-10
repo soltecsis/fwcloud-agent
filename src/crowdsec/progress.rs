@@ -96,18 +96,6 @@ impl CrowdSecProgress {
         })
     }
 
-    pub(crate) fn for_policy(
-        cfg: &Config,
-        ws_id: Option<Uuid>,
-        phase: PolicyPhase,
-        structured: bool,
-    ) -> Result<Self> {
-        let mut progress = Self::from_request(cfg, ws_id)?;
-        progress.policy_phase = Some(phase);
-        progress.structured_policy_progress = structured;
-        Ok(progress)
-    }
-
     pub fn message(&self, message: &str) {
         let Some(ws_data) = &self.ws_data else {
             return;
