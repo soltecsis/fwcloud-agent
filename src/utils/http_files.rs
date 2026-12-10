@@ -24,7 +24,7 @@ use actix_multipart::{Field, Multipart};
 use actix_web::{web, HttpResponse};
 use chrono::Local;
 use futures::{StreamExt, TryStreamExt};
-use log::{debug, error};
+use log::{debug, error, warn};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -35,6 +35,7 @@ use validator::Validate;
 use crate::config::Config;
 use crate::errors::{FwcError, Result};
 use crate::utils::cmd::{run_cmd, run_cmd_ws, run_policy_cmd_ws, PolicyPhase};
+use crate::workers::crowdsec_firewall_bouncer_statistics::CrowdSecFirewallBouncerStatisticsCollector;
 
 use super::ws::WsData;
 
@@ -207,8 +208,9 @@ impl HttpFiles {
         &mut self,
         payload: Multipart,
         cfg: &web::Data<Arc<Config>>,
+        statistics: &CrowdSecFirewallBouncerStatisticsCollector,
     ) -> Result<HttpResponse> {
-        let result = self.fwcloud_script_inner(payload, cfg).await;
+        let result = self.fwcloud_script_inner(payload, cfg, statistics).await;
         if let Err(error) = &result {
             self.push_stream_error(cfg, error.to_string());
         }
@@ -220,6 +222,7 @@ impl HttpFiles {
         &mut self,
         payload: Multipart,
         cfg: &web::Data<Arc<Config>>,
+        statistics: &CrowdSecFirewallBouncerStatisticsCollector,
     ) -> Result<HttpResponse> {
         self.expected_files = 1;
         self.accept_policy_backup_name = true;
@@ -293,6 +296,12 @@ impl HttpFiles {
             }
         };
 
+        if self.crowdsec_reset_statistics.as_deref() == Some("true") {
+            if let Err(error) = statistics.reset_after_policy_load() {
+                warn!("Unable to reset CrowdSec statistics after policy load: {error}");
+            }
+        }
+
         if self.policy_backup_name.is_some() {
             return Ok(HttpResponse::Ok().json(serde_json::json!({
                 "backup_name": policy_backup.as_ref().map(|_| self.policy_backup_name.as_deref().unwrap()),
@@ -326,10 +335,7 @@ impl HttpFiles {
             }
         }
         match self.crowdsec_reset_statistics.as_deref() {
-            None | Some("false") => Ok(()),
-            Some("true") => Err(FwcError::BadRequest(String::from(
-                "CrowdSec statistics reset is not available yet",
-            ))),
+            None | Some("false" | "true") => Ok(()),
             Some(_) => Err(FwcError::BadRequest(String::from(
                 "Invalid CrowdSec statistics reset option",
             ))),
@@ -1095,13 +1101,13 @@ mod tests {
     }
 
     #[test]
-    fn crowdsec_policy_options_reject_unimplemented_or_invalid_requests() {
+    fn crowdsec_policy_options_validate_requests() {
         let mut files = HttpFiles::new("", false);
         assert!(files.check_crowdsec_policy_options().is_ok());
         files.crowdsec_reset_statistics = Some(String::from("false"));
         assert!(files.check_crowdsec_policy_options().is_ok());
         files.crowdsec_reset_statistics = Some(String::from("true"));
-        assert!(files.check_crowdsec_policy_options().is_err());
+        assert!(files.check_crowdsec_policy_options().is_ok());
         files.crowdsec_reset_statistics = Some(String::from("invalid"));
         assert!(files.check_crowdsec_policy_options().is_err());
         files.crowdsec_reset_statistics = None;

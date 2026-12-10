@@ -38,6 +38,7 @@ use std::sync::Arc;
 
 use crate::config::Config;
 use crate::utils::http_files::HttpFiles;
+use crate::workers::crowdsec_firewall_bouncer_statistics::CrowdSecFirewallBouncerStatisticsCollector;
 
 use crate::errors::{FwcError, Result};
 
@@ -537,6 +538,7 @@ async fn recover(
 async fn upload_and_run(
     payload: Multipart,
     cfg: web::Data<Arc<Config>>,
+    statistics: web::Data<CrowdSecFirewallBouncerStatisticsCollector>,
     request: HttpRequest,
 ) -> Result<HttpResponse> {
     let res: HttpResponse;
@@ -550,7 +552,7 @@ async fn upload_and_run(
 
         res = HttpFiles::new(cfg.tmp_dir, false)
             .with_structured_policy_progress(structured_policy_progress(&request))
-            .fwcloud_script(payload, &cfg)
+            .fwcloud_script(payload, &cfg, &statistics)
             .await?;
 
         debug!("Releasing script mutex (thread id: {})", thread_id::get());
