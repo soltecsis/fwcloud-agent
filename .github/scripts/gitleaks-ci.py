@@ -238,6 +238,21 @@ def prepare(root, kind):
     directory.mkdir(parents=True, mode=0o700)
 
 
+def validate_report(root, env, kind):
+    # Native diagnostics may mean an incomplete Git scan even with exit code 0 or 1.
+    require(env.get('GITLEAKS_LOG_BYTES') == '0', 'scanner_diagnostics')
+    rules = set(json.loads((ROOT / 'scripts/gitleaks-rule-ids.json').read_text()))
+    findings = json.loads((report_dir(root, kind) / 'gitleaks.json').read_text())
+    require(isinstance(findings, list) and all(
+        isinstance(item, dict) and isinstance(item.get('RuleID'), str) and item['RuleID'] in rules
+        for item in findings
+    ), 'invalid_findings')
+    code = int(bool(findings))
+    require(env.get('GITLEAKS_EXIT_CODE') == str(code), 'inconsistent_result')
+    print(f'Gitleaks {VERSION}: {len(findings)} finding(s).')
+    return code
+
+
 def scan(root, env, kind):
     fields = {'scope': 'distribution' if kind != 'history' else '', 'package_type': kind if kind != 'history' else ''}
     code = 2
@@ -283,7 +298,7 @@ def scan(root, env, kind):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['install', 'prepare', 'scan', 'cleanup'])
+    parser.add_argument('command', choices=['install', 'prepare', 'scan', 'validate', 'cleanup'])
     parser.add_argument('kind', nargs='?', choices=['history', 'deb', 'rpm'], default='history')
     args = parser.parse_args()
     try:
@@ -293,10 +308,12 @@ def main():
             prepare(ROOT, args.kind)
         elif args.command == 'cleanup':
             (report_dir(ROOT, args.kind) / 'gitleaks.json').unlink(missing_ok=True)
+        elif args.command == 'validate':
+            return validate_report(ROOT, os.environ, args.kind)
         else:
             return scan(ROOT, os.environ, args.kind)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.SubprocessError):
-        print('Secret scan setup or cleanup failed.', file=sys.stderr)
+        print('Secret scan setup, validation or cleanup failed.', file=sys.stderr)
         return 2
     return 0
 
