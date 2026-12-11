@@ -247,17 +247,25 @@ pub async fn active_backend() -> Result<CrowdSecFirewallBackend> {
 
 /// Activate a previously configured Bouncer after a firewall policy is loaded.
 pub async fn enable_and_restart_after_policy() -> Result<()> {
-    run_systemctl(
+    enable_and_restart_bouncer(run_systemctl).await?;
+    clear_pending_backend().await
+}
+
+async fn enable_and_restart_bouncer<F, Fut>(mut run: F) -> Result<()>
+where
+    F: FnMut(&'static [&'static str], &'static str) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    run(
         &["enable", "--now", FIREWALL_BOUNCER_SERVICE],
         "Unable to enable the CrowdSec Firewall Bouncer service",
     )
     .await?;
-    run_systemctl(
+    run(
         &["restart", FIREWALL_BOUNCER_SERVICE],
         "Unable to restart the CrowdSec Firewall Bouncer service",
     )
-    .await?;
-    clear_pending_backend().await
+    .await
 }
 
 pub async fn pending_backend() -> Result<Option<CrowdSecFirewallBackend>> {
@@ -622,9 +630,10 @@ pub async fn prepare_set_only_configuration() -> Result<(String, String)> {
         return Ok(configuration);
     }
 
-    let api_key = existing_bouncer_api_key()
-        .await?
-        .unwrap_or(generate_bouncer_api_key().await?);
+    let api_key = match existing_bouncer_api_key().await? {
+        Some(api_key) => api_key,
+        None => generate_bouncer_api_key().await?,
+    };
 
     fs::create_dir_all(BOUNCER_CONFIG_DIRECTORY)
         .await
@@ -918,11 +927,39 @@ async fn install_nftables_bouncer(
         emit_warning(progress, "CrowdSec NFTables Firewall Bouncer is configured and awaits the firewall policy");
         let integration = pending_policy_status(CrowdSecFirewallBackend::Nftables);
         return Ok(CrowdSecBouncerInstallResponse {
-            steps: vec![CrowdSecStepResult {
-                step: CrowdSecBouncerInstallStep::Service,
-                status: CrowdSecStepStatus::Pending,
-                message: "CrowdSec NFTables Firewall Bouncer awaits the firewall policy".to_string(),
-            }],
+            steps: vec![
+                CrowdSecStepResult {
+                    step: CrowdSecBouncerInstallStep::NftablesRuntime,
+                    status: CrowdSecStepStatus::Completed,
+                    message: "NFTables runtime is ready".to_string(),
+                },
+                CrowdSecStepResult {
+                    step: CrowdSecBouncerInstallStep::Package,
+                    status: CrowdSecStepStatus::Completed,
+                    message: "CrowdSec NFTables Firewall Bouncer package is ready".to_string(),
+                },
+                CrowdSecStepResult {
+                    step: CrowdSecBouncerInstallStep::NftablesBlacklistSets,
+                    status: CrowdSecStepStatus::Pending,
+                    message: "FWCloud CrowdSec NFTables blacklist sets await the firewall policy".to_string(),
+                },
+                CrowdSecStepResult {
+                    step: CrowdSecBouncerInstallStep::Configuration,
+                    status: CrowdSecStepStatus::Completed,
+                    message: "CrowdSec Firewall Bouncer is configured for FWCloud NFTables set-only".to_string(),
+                },
+                boolean_step(
+                    CrowdSecBouncerInstallStep::LegacyResources,
+                    legacy_resources_removed,
+                    "Legacy CrowdSec Firewall Bouncer resources are removed",
+                    "No legacy CrowdSec Firewall Bouncer resources were found",
+                ),
+                CrowdSecStepResult {
+                    step: CrowdSecBouncerInstallStep::Service,
+                    status: CrowdSecStepStatus::Pending,
+                    message: "CrowdSec NFTables Firewall Bouncer awaits the firewall policy".to_string(),
+                },
+            ],
             integration,
         });
     }
@@ -3289,7 +3326,7 @@ mod tests {
         bouncer_api_url_from_contents, bouncer_register_response,
         bouncers_from_json, configuration_backend, configuration_is_fwcloud_managed,
         configuration_is_set_only, emit_backend_startup_configuration_cleanup,
-        emit_bouncer_cleanup_result,
+        emit_bouncer_cleanup_result, enable_and_restart_bouncer,
         emit_legacy_bouncer_resources_result, firewall_rules_contain_unmanaged_crowdsec,
         integration_status,
         legacy_bouncer_ipset_names, legacy_bouncer_jump_chains, local_api_enabled_in_configuration,
@@ -3329,6 +3366,50 @@ mod tests {
 
     fn ipset_status(name: &'static str, exists: bool) -> CrowdSecIpSetStatus {
         CrowdSecIpSetStatus { name, exists }
+    }
+
+    #[tokio::test]
+    async fn policy_bouncer_activation_runs_enable_then_restart() {
+        let mut commands = Vec::new();
+        enable_and_restart_bouncer(|arguments, _| {
+            commands.push(arguments.to_vec());
+            std::future::ready(Ok(()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(commands, vec![
+            vec!["enable", "--now", "crowdsec-firewall-bouncer.service"],
+            vec!["restart", "crowdsec-firewall-bouncer.service"],
+        ]);
+    }
+
+    #[tokio::test]
+    async fn policy_bouncer_activation_stops_on_enable_failure() {
+        let mut commands = Vec::new();
+        let result = enable_and_restart_bouncer(|arguments, _| {
+            commands.push(arguments.to_vec());
+            std::future::ready(Err(FwcError::CmdExitStatusNotZero))
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0][0], "enable");
+    }
+
+    #[tokio::test]
+    async fn policy_bouncer_activation_reports_restart_failure() {
+        let mut commands = Vec::new();
+        let result = enable_and_restart_bouncer(|arguments, _| {
+            commands.push(arguments.to_vec());
+            std::future::ready(if arguments[0] == "restart" {
+                Err(FwcError::CmdExitStatusNotZero)
+            } else {
+                Ok(())
+            })
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(commands.len(), 2);
     }
 
     #[test]
