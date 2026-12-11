@@ -1,4 +1,4 @@
-# Official Linux x86_64 release assets. Verify before extracting or executing.
+# Official Linux x86_64 coverage tool release assets. Verify before extracting or executing.
 [cargo-nextest]
 version = "0.9.151"
 rust-version = "1.91"

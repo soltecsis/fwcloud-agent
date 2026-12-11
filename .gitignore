@@ -6,6 +6,7 @@
 /data
 .env
 /reports/
+/.scannerwork/
 /packages
 __pycache__/
 
