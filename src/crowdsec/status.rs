@@ -73,7 +73,10 @@ pub async fn status() -> Result<CrowdSecStatusResponse> {
     let bouncer_status_error = pending_bouncer_error.or(bouncer_backend_error);
     let bouncer_status = match (pending_bouncer_backend, bouncer_status_error) {
         (_, Some(message)) => unavailable_bouncer_status(message),
-        (Some(backend), None) => bouncers::pending_policy_status(backend),
+        (Some(backend), None) => match bouncers::status(backend).await {
+            Ok(status) => pending_bouncer_status(status),
+            Err(_) => unavailable_bouncer_status("Unable to determine CrowdSec Firewall Bouncer status"),
+        },
         (None, None) => match bouncers::status(bouncer_backend).await {
             Ok(status) => status,
             Err(_) => unavailable_bouncer_status("Unable to determine CrowdSec Firewall Bouncer status"),
@@ -109,6 +112,17 @@ pub async fn status() -> Result<CrowdSecStatusResponse> {
         ipv4_blacklist_entries,
         ipv6_blacklist_entries,
     })
+}
+
+fn pending_bouncer_status(mut status: bouncers::CrowdSecBouncerIntegrationStatus) -> bouncers::CrowdSecBouncerIntegrationStatus {
+    use bouncers::CrowdSecBouncerIntegrationState as State;
+    if !status.managed_configuration && !status.service_running
+        && matches!(status.state, State::MissingBlacklistSets | State::ServiceInactive)
+    {
+        status.state = State::PendingFirewallPolicy;
+        status.message = "CrowdSec Firewall Bouncer is configured and awaits activation after installing the firewall policy".to_string();
+    }
+    status
 }
 
 async fn managed_blacklist_entry_counts(
@@ -358,7 +372,7 @@ async fn service_is_running(service: &str) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{crowdsec_service_health, crowdsec_version_from_output, non_ipset_count_status};
+    use super::{crowdsec_service_health, crowdsec_version_from_output, non_ipset_count_status, pending_bouncer_status};
     use crate::crowdsec::{
         bouncers::{
             CrowdSecBouncerIntegrationState, CrowdSecBouncerIntegrationStatus, CrowdSecIpSetStatus,
@@ -404,6 +418,22 @@ mod tests {
             service_running: true,
             message: "ready".to_string(),
         }
+    }
+
+    #[test]
+    fn pending_bouncer_status_tracks_activation_and_configuration_errors() {
+        let mut pending = ready_bouncer_status();
+        pending.service_running = false;
+        pending.state = CrowdSecBouncerIntegrationState::MissingBlacklistSets;
+        assert_eq!(pending_bouncer_status(pending).state, CrowdSecBouncerIntegrationState::PendingFirewallPolicy);
+
+        assert_eq!(pending_bouncer_status(ready_bouncer_status()).state, CrowdSecBouncerIntegrationState::Ready);
+
+        let mut invalid = ready_bouncer_status();
+        invalid.state = CrowdSecBouncerIntegrationState::ManagedConfiguration;
+        invalid.managed_configuration = true;
+        invalid.service_running = false;
+        assert_eq!(pending_bouncer_status(invalid).state, CrowdSecBouncerIntegrationState::ManagedConfiguration);
     }
 
     #[test]

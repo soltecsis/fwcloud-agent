@@ -600,15 +600,19 @@ pub async fn install_remote_machine(
 
     let bouncer_configured = if let Some(bouncer_api_key) = bouncer_api_key {
         emit_progress(progress, "Configuring local CrowdSec Firewall Bouncer");
-        bouncers::install_with_remote_lapi_and_progress(
+        let bouncer = bouncers::install_with_remote_lapi_and_progress(
             backend,
             lapi_url.as_str(),
             bouncer_api_key,
             progress,
         )
         .await?;
-        emit_success(progress, "Local CrowdSec Firewall Bouncer is configured");
-        true
+        let configured =
+            bouncer.integration.state != bouncers::CrowdSecBouncerIntegrationState::PendingFirewallPolicy;
+        if configured {
+            emit_success(progress, "Local CrowdSec Firewall Bouncer is configured");
+        }
+        configured
     } else {
         false
     };
@@ -670,7 +674,7 @@ pub async fn activate_remote_machine(
         "CrowdSec machine is validated by the central Local API",
     );
 
-    if local_remediation {
+    let bouncer_configured = if local_remediation {
         let bouncer_api_key = bouncer_api_key
             .filter(|api_key| !api_key.is_empty())
             .ok_or_else(|| {
@@ -682,15 +686,17 @@ pub async fn activate_remote_machine(
         let lapi_url = configured_remote_lapi_url().await?;
 
         emit_progress(progress, "Configuring local CrowdSec Firewall Bouncer");
-        bouncers::install_with_remote_lapi_and_progress(
+        let bouncer = bouncers::install_with_remote_lapi_and_progress(
             backend,
             &lapi_url,
             bouncer_api_key,
             progress,
         )
         .await?;
-        emit_success(progress, "Local CrowdSec Firewall Bouncer is configured");
-    }
+        Some(bouncer.integration.state != bouncers::CrowdSecBouncerIntegrationState::PendingFirewallPolicy)
+    } else {
+        None
+    };
 
     emit_progress(progress, "Starting CrowdSec machine service");
     enable_crowdsec_service().await?;
@@ -700,7 +706,10 @@ pub async fn activate_remote_machine(
         machine_name: machine_name.to_string(),
         state: CrowdSecMachineState::Validated,
         local_remediation,
-        message: if local_remediation {
+        bouncer_configured,
+        message: if bouncer_configured == Some(false) {
+            "CrowdSec machine is validated and running; Firewall Bouncer awaits the firewall policy".to_string()
+        } else if local_remediation {
             "CrowdSec machine is validated, running and configured for local remediation"
                 .to_string()
         } else {
@@ -792,6 +801,7 @@ pub async fn resume_remote_machine(
         machine_name: machine_name.to_string(),
         state: CrowdSecMachineState::Validated,
         local_remediation,
+        bouncer_configured: None,
         message: "CrowdSec machine is validated and running".to_string(),
     })
 }

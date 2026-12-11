@@ -101,12 +101,12 @@ pub async fn install_with_backend_and_progress(
         status: if bouncer_configured {
             CrowdSecStepStatus::Completed
         } else {
-            CrowdSecStepStatus::Skipped
+            CrowdSecStepStatus::Pending
         },
         message: if bouncer_configured {
             "CrowdSec Firewall Bouncer is configured for the FWCloud firewall backend".to_string()
         } else {
-            "CrowdSec NFTables Firewall Bouncer waits for a deployed FWCloud policy".to_string()
+            "CrowdSec NFTables Firewall Bouncer is configured and disabled until a FWCloud policy creates its sets".to_string()
         },
     });
 

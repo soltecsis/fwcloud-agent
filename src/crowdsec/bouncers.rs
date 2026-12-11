@@ -125,8 +125,6 @@ const BOUNCER_IPSET_DROP_IN_CONTENT: &str =
     "[Unit]\nRequires=fwcloud-crowdsec-ipsets.service\nAfter=fwcloud-crowdsec-ipsets.service\n";
 const BOUNCER_NFTABLES_DROP_IN_CONTENT: &str = "[Unit]\nAfter=fwcloud.service\n";
 const BOUNCER_PACKAGE_TRANSITION_DROP_IN_CONTENT: &str = "[Service]\nType=oneshot\nExecStartPre=\nExecStart=\nExecStart=/usr/bin/true\nExecStartPost=\nRestart=no\n";
-const BOUNCER_RECONCILIATION_SKIPPED_MESSAGE: &str =
-    "CrowdSec is not installed; skipping Firewall Bouncer reconciliation";
 const BOUNCER_BACKEND_STARTUP_CONFIGURATION_REMOVAL_MESSAGE: &str =
     "Removing CrowdSec Firewall Bouncer backend startup configuration";
 const BOUNCER_BACKEND_STARTUP_CONFIGURATION_REMOVED_MESSAGE: &str =
@@ -242,16 +240,24 @@ enum NftablesBouncerServiceAction {
     Restart,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BouncerReconciliationAction {
-    SkipCrowdSecNotInstalled,
-    PendingFirewallPolicy,
-    Reconcile,
-}
-
 pub async fn active_backend() -> Result<CrowdSecFirewallBackend> {
     let configured_backend = configured_backend().await?;
     Ok(select_active_backend(configured_backend))
+}
+
+/// Activate a previously configured Bouncer after a firewall policy is loaded.
+pub async fn enable_and_restart_after_policy() -> Result<()> {
+    run_systemctl(
+        &["enable", "--now", FIREWALL_BOUNCER_SERVICE],
+        "Unable to enable the CrowdSec Firewall Bouncer service",
+    )
+    .await?;
+    run_systemctl(
+        &["restart", FIREWALL_BOUNCER_SERVICE],
+        "Unable to restart the CrowdSec Firewall Bouncer service",
+    )
+    .await?;
+    clear_pending_backend().await
 }
 
 pub async fn pending_backend() -> Result<Option<CrowdSecFirewallBackend>> {
@@ -269,6 +275,13 @@ pub async fn pending_backend() -> Result<Option<CrowdSecFirewallBackend>> {
             FIREWALL_INTEGRATION_INVALID,
             "Unable to read pending CrowdSec Firewall Bouncer backend",
         )),
+    }
+}
+
+pub(crate) async fn restore_pending_backend(backend: Option<CrowdSecFirewallBackend>) -> Result<()> {
+    match backend {
+        Some(backend) => write_pending_backend(backend).await,
+        None => clear_pending_backend().await,
     }
 }
 
@@ -709,79 +722,32 @@ async fn install_with_lapi_configuration(
         }
     };
 
-    clear_pending_backend().await?;
-
-    Ok(response)
-}
-
-pub async fn reconcile_after_policy_deployment(
-    backend: CrowdSecFirewallBackend,
-    progress: Option<&CrowdSecProgress>,
-) -> Result<bool> {
-    if bouncer_reconciliation_action(
-        packages::package_status().await?.crowdsec_installed,
-        backend,
-        true,
-    ) == BouncerReconciliationAction::SkipCrowdSecNotInstalled
-    {
-        emit_reconciliation_skipped(progress);
-        debug!(
-            "CrowdSec is not installed; skipping Firewall Bouncer reconciliation after policy deployment"
-        );
-        return Ok(false);
+    if response.integration.state == CrowdSecBouncerIntegrationState::PendingFirewallPolicy {
+        write_pending_backend(backend).await?;
+    } else {
+        clear_pending_backend().await?;
     }
 
-    reconcile_for_installed_crowdsec(backend, progress).await
+    Ok(response)
 }
 
 pub async fn reconcile_for_installed_crowdsec(
     backend: CrowdSecFirewallBackend,
     progress: Option<&CrowdSecProgress>,
 ) -> Result<bool> {
-    let nftables_blacklist_sets_ready = if backend == CrowdSecFirewallBackend::Nftables {
-        nftables_blacklist_sets_are_ready().await?
-    } else {
-        true
-    };
-
-    if bouncer_reconciliation_action(true, backend, nftables_blacklist_sets_ready)
-        == BouncerReconciliationAction::PendingFirewallPolicy
-    {
-        debug!(
-            "FWCloud NFTables CrowdSec blacklist sets are unavailable; delaying Firewall Bouncer reconciliation"
-        );
-        emit_warning(
-            progress,
-            "CrowdSec NFTables Firewall Bouncer waits for a deployed FWCloud policy",
-        );
-        write_pending_backend(backend).await?;
-        return Ok(false);
-    }
-
     emit_progress(
         progress,
         "Reconciling CrowdSec Firewall Bouncer for the FWCloud firewall backend",
     );
-    install_with_backend_and_progress(backend, progress).await?;
+    let response = install_with_backend_and_progress(backend, progress).await?;
+    if response.integration.state == CrowdSecBouncerIntegrationState::PendingFirewallPolicy {
+        return Ok(false);
+    }
     emit_success(
         progress,
         "CrowdSec Firewall Bouncer is reconciled for the FWCloud firewall backend",
     );
     Ok(true)
-}
-
-fn bouncer_reconciliation_action(
-    crowdsec_installed: bool,
-    backend: CrowdSecFirewallBackend,
-    nftables_blacklist_sets_ready: bool,
-) -> BouncerReconciliationAction {
-    if !crowdsec_installed {
-        BouncerReconciliationAction::SkipCrowdSecNotInstalled
-    } else if backend == CrowdSecFirewallBackend::Nftables && !nftables_blacklist_sets_ready {
-        BouncerReconciliationAction::PendingFirewallPolicy
-    } else {
-        BouncerReconciliationAction::Reconcile
-    }
 }
 
 async fn install_iptables_bouncer(
@@ -897,15 +863,11 @@ async fn install_nftables_bouncer(
         emit_warning(progress, "NFTables runtime is already installed");
     }
 
-    emit_progress(
-        progress,
-        "Validating FWCloud CrowdSec NFTables blacklist sets",
-    );
-    validate_nftables_blacklist_sets().await?;
-    emit_success(
-        progress,
-        "FWCloud CrowdSec NFTables blacklist sets are ready",
-    );
+    let sets_ready = nftables_blacklist_sets_are_ready().await?;
+    if sets_ready {
+        validate_nftables_blacklist_sets().await?;
+        emit_success(progress, "FWCloud CrowdSec NFTables blacklist sets are ready");
+    }
 
     reconcile_non_selected_bouncer_backend(CrowdSecFirewallBackend::Nftables, progress).await?;
 
@@ -950,6 +912,20 @@ async fn install_nftables_bouncer(
         progress,
         "CrowdSec NFTables Firewall Bouncer starts after the FWCloud policy service",
     );
+    if !sets_ready {
+        restore_firewall_bouncer_service().await?;
+        disable_systemd_service(FIREWALL_BOUNCER_SERVICE).await?;
+        emit_warning(progress, "CrowdSec NFTables Firewall Bouncer is configured and awaits the firewall policy");
+        let integration = pending_policy_status(CrowdSecFirewallBackend::Nftables);
+        return Ok(CrowdSecBouncerInstallResponse {
+            steps: vec![CrowdSecStepResult {
+                step: CrowdSecBouncerInstallStep::Service,
+                status: CrowdSecStepStatus::Pending,
+                message: "CrowdSec NFTables Firewall Bouncer awaits the firewall policy".to_string(),
+            }],
+            integration,
+        });
+    }
     let service_action = nftables_bouncer_service_action(
         systemd_service_is_running(FIREWALL_BOUNCER_SERVICE).await?,
     );
@@ -1058,10 +1034,6 @@ fn emit_warning(progress: Option<&CrowdSecProgress>, message: &str) {
     if let Some(progress) = progress {
         progress.typed_message(CrowdSecProgressMessageType::Warning, message);
     }
-}
-
-fn emit_reconciliation_skipped(progress: Option<&CrowdSecProgress>) {
-    emit_progress(progress, BOUNCER_RECONCILIATION_SKIPPED_MESSAGE);
 }
 
 fn emit_backend_startup_configuration_cleanup(
@@ -2149,12 +2121,24 @@ fn nftables_counter_validation_arguments<'a>(
 }
 
 async fn nftables_blacklist_sets_are_ready() -> Result<bool> {
-    let ipv4 =
-        blacklist_nftables_status("ip", NFTABLES_V4_TABLE, IPSET_V4_BLACKLIST, "ipv4_addr").await?;
-    let ipv6 = blacklist_nftables_status("ip6", NFTABLES_V6_TABLE, IPSET_V6_BLACKLIST, "ipv6_addr")
-        .await?;
-
-    Ok(ipv4.exists && ipv6.exists)
+    let mut all_present = true;
+    for (family, table, name, expected_type) in [
+        ("ip", NFTABLES_V4_TABLE, IPSET_V4_BLACKLIST, "ipv4_addr"),
+        ("ip6", NFTABLES_V6_TABLE, IPSET_V6_BLACKLIST, "ipv6_addr"),
+    ] {
+        let output = run_nft(&["--json", "list", "set", family, table, name]).await?;
+        if !output.status.success() {
+            all_present = false;
+        } else if !nftables_blacklist_set_is_compatible(
+            String::from_utf8_lossy(&output.stdout).as_ref(), family, table, name, expected_type,
+        ) {
+            return Err(FwcError::crowdsec(
+                FIREWALL_INTEGRATION_INVALID,
+                "FWCloud NFTables CrowdSec blacklist sets are incompatible",
+            ));
+        }
+    }
+    Ok(all_present)
 }
 
 pub async fn install_ipset_setup_service() -> Result<()> {
@@ -3302,10 +3286,10 @@ mod tests {
     };
 
     use super::{
-        bouncer_api_url_from_contents, bouncer_reconciliation_action, bouncer_register_response,
+        bouncer_api_url_from_contents, bouncer_register_response,
         bouncers_from_json, configuration_backend, configuration_is_fwcloud_managed,
         configuration_is_set_only, emit_backend_startup_configuration_cleanup,
-        emit_bouncer_cleanup_result, emit_reconciliation_skipped,
+        emit_bouncer_cleanup_result,
         emit_legacy_bouncer_resources_result, firewall_rules_contain_unmanaged_crowdsec,
         integration_status,
         legacy_bouncer_ipset_names, legacy_bouncer_jump_chains, local_api_enabled_in_configuration,
@@ -3320,14 +3304,14 @@ mod tests {
         select_active_backend,
         set_only_configuration_contents, validate_api_key, validate_bouncer_name,
         BouncerConfigurationState,
-        BouncerReconciliationAction, CrowdSecBouncerIntegrationState, CrowdSecBouncerSetOnlyConfig,
+        CrowdSecBouncerIntegrationState, CrowdSecBouncerSetOnlyConfig,
         CrowdSecBouncersResponse, CrowdSecFirewallBackend, CrowdSecIpSetStatus,
         CrowdSecNftablesSetOnlyConfig, NftablesBouncerServiceAction,
         BOUNCER_BACKEND_STARTUP_CONFIGURATION_ABSENT_MESSAGE,
         BOUNCER_BACKEND_STARTUP_CONFIGURATION_REMOVAL_MESSAGE, BOUNCER_CONFIG_PATH,
         BOUNCER_NFTABLES_DROP_IN_CONTENT, BOUNCER_NFTABLES_DROP_IN_PATH,
         BOUNCER_PACKAGE_TRANSITION_DROP_IN_CONTENT, BOUNCER_PACKAGE_TRANSITION_DROP_IN_PATH,
-        BOUNCER_RECONCILIATION_SKIPPED_MESSAGE, IPSET_SETUP_SERVICE_CONTENT,
+        IPSET_SETUP_SERVICE_CONTENT,
         IPSET_V4_BLACKLIST, IPSET_V6_BLACKLIST,
         IPTABLES_V4_FORWARD_BLOCKING_CHAIN, IPTABLES_V4_INPUT_BLOCKING_CHAIN,
         IPTABLES_V6_FORWARD_BLOCKING_CHAIN, IPTABLES_V6_INPUT_BLOCKING_CHAIN,
@@ -3639,26 +3623,6 @@ mod tests {
         assert_eq!(
             BOUNCER_NFTABLES_DROP_IN_CONTENT,
             "[Unit]\nAfter=fwcloud.service\n"
-        );
-    }
-
-    #[test]
-    fn chooses_to_skip_pending_or_reconcile_the_bouncer() {
-        assert_eq!(
-            bouncer_reconciliation_action(false, CrowdSecFirewallBackend::Iptables, true),
-            BouncerReconciliationAction::SkipCrowdSecNotInstalled
-        );
-        assert_eq!(
-            bouncer_reconciliation_action(true, CrowdSecFirewallBackend::Nftables, false),
-            BouncerReconciliationAction::PendingFirewallPolicy
-        );
-        assert_eq!(
-            bouncer_reconciliation_action(true, CrowdSecFirewallBackend::Nftables, true),
-            BouncerReconciliationAction::Reconcile
-        );
-        assert_eq!(
-            bouncer_reconciliation_action(true, CrowdSecFirewallBackend::Iptables, false),
-            BouncerReconciliationAction::Reconcile
         );
     }
 
@@ -4059,27 +4023,6 @@ mod tests {
         assert!(local_api_enabled_in_configuration(
             "api:\n  server:\n    enable: true\n    listen_uri: 127.0.0.1:8080\n"
         ));
-    }
-
-    #[test]
-    fn reconciliation_skip_is_reported_as_information() {
-        let map = Arc::new(Mutex::new(HashMap::new()));
-        let id = Uuid::new_v4();
-        let data = Arc::new(Mutex::new(WsData {
-            created_at: SystemTime::now(),
-            lines: Vec::new(),
-            finished: false,
-        }));
-        map.lock().unwrap().insert(id, Arc::clone(&data));
-        let progress = CrowdSecProgress::from_ws_map(map, Some(id)).unwrap();
-
-        emit_reconciliation_skipped(Some(&progress));
-
-        let message =
-            serde_json::from_str::<CrowdSecProgressMessage>(&data.lock().unwrap().lines[0])
-                .unwrap();
-        assert_eq!(message.message_type, CrowdSecProgressMessageType::Info);
-        assert_eq!(message.message, BOUNCER_RECONCILIATION_SKIPPED_MESSAGE);
     }
 
     #[test]

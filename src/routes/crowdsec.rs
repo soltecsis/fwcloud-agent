@@ -56,6 +56,13 @@ use crate::{
     workers::crowdsec_firewall_bouncer_statistics::CrowdSecFirewallBouncerStatisticsCollector,
 };
 
+#[post("/crowdsec/bouncer/enable-restart")]
+async fn enable_restart_crowdsec_bouncer(cfg: web::Data<Arc<Config>>) -> Result<HttpResponse> {
+    let _guard = cfg.mutex.crowdsec.lock().await;
+    bouncers::enable_and_restart_after_policy().await?;
+    Ok(HttpResponse::Ok().json(serde_json::json!({"message": "CrowdSec Firewall Bouncer enabled and restarted"})))
+}
+
 #[get("/crowdsec/bouncer/statistics")]
 async fn crowdsec_bouncer_statistics(
     collector: web::Data<CrowdSecFirewallBouncerStatisticsCollector>,
@@ -1023,7 +1030,9 @@ async fn install_crowdsec(
                 .await;
                 match install_result {
                     Ok(response) => {
-                        let bouncer_statistics_available = response.bouncer_configured;
+                        // A pending nftables Bouncer is already configured even if it is
+                        // stopped until the policy creates its sets.
+                        let bouncer_statistics_available = response.local_remediation;
                         (HttpResponse::Ok().json(response), bouncer_statistics_available)
                     }
                     Err(error) => {

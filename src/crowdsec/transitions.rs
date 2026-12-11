@@ -70,6 +70,8 @@ pub(crate) struct TransitionBackup {
     pub configuration: String,
     pub credentials: Option<String>,
     pub bouncer_configuration: Option<String>,
+    #[serde(default)]
+    pub pending_bouncer_backend: Option<CrowdSecFirewallBackend>,
     pub crowdsec_service: TransitionServiceState,
     pub firewall_bouncer_service: TransitionServiceState,
 }
@@ -224,6 +226,7 @@ pub(crate) async fn capture_backup() -> Result<TransitionBackup> {
         configuration,
         credentials: optional_file(CROWDSEC_CREDENTIALS_PATH).await?,
         bouncer_configuration: optional_file(bouncers::BOUNCER_CONFIG_PATH).await?,
+        pending_bouncer_backend: bouncers::pending_backend().await?,
         crowdsec_service: service_state(CROWDSEC_SERVICE).await?,
         firewall_bouncer_service: service_state(FIREWALL_BOUNCER_SERVICE).await?,
     })
@@ -309,6 +312,7 @@ pub(crate) async fn restore_backup(data_directory: &str, transition_id: Uuid) ->
             Err(_) => return Err(backup_failed()),
         },
     }
+    bouncers::restore_pending_backend(backup.pending_bouncer_backend).await?;
     restore_service_state(CROWDSEC_SERVICE, &backup.crowdsec_service).await?;
     restore_service_state(FIREWALL_BOUNCER_SERVICE, &backup.firewall_bouncer_service).await?;
     Ok(())

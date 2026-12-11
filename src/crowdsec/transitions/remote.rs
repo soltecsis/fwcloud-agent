@@ -54,6 +54,8 @@ pub struct RemoteTransition {
     pub target: TransitionTarget,
     pub backend: Option<CrowdSecFirewallBackend>,
     pub changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bouncer_configured: Option<bool>,
 }
 
 // This is only ever written to the 0600 recovery file and is never returned.
@@ -62,6 +64,8 @@ struct Backup {
     configuration: String,
     credentials: Option<String>,
     bouncer: Option<String>,
+    #[serde(default)]
+    pending_bouncer_backend: Option<CrowdSecFirewallBackend>,
     engine_running: bool,
     bouncer_running: bool,
     #[serde(default)]
@@ -244,6 +248,7 @@ async fn backup() -> Result<Backup> {
         configuration,
         credentials,
         bouncer,
+        pending_bouncer_backend: bouncers::pending_backend().await?,
         engine_running: running(ENGINE).await?,
         bouncer_running: running(BOUNCER).await?,
         engine_service: Some(service_state(ENGINE).await?),
@@ -353,6 +358,7 @@ async fn restore(backup: &Backup) -> Result<()> {
             Err(_) => return Err(failed()),
         },
     }
+    bouncers::restore_pending_backend(backup.pending_bouncer_backend).await?;
     match &backup.engine_service {
         Some(state) => restore_service_state(ENGINE, state).await?,
         None if backup.engine_running => service("enable --now", ENGINE).await?,
@@ -413,6 +419,7 @@ pub async fn prepare(
         target: request.target.clone(),
         backend: request.backend,
         changed: true,
+        bouncer_configured: None,
     };
     atomic_write(
         &backup_path(data, state.transition_id),
@@ -517,11 +524,14 @@ pub async fn activate(
         Some(progress),
     )
     .await;
-    if let Err(error) = result {
-        state.phase = TransitionPhase::AwaitingValidation;
-        save(data, &state)?;
-        return Err(error);
-    }
+    state.bouncer_configured = match result {
+        Ok(response) => response.bouncer_configured,
+        Err(error) => {
+            state.phase = TransitionPhase::AwaitingValidation;
+            save(data, &state)?;
+            return Err(error);
+        }
+    };
     state.phase = TransitionPhase::ActivePendingFinalize;
     save(data, &state)?;
     progress.typed_message(
@@ -668,6 +678,7 @@ mod tests {
             configuration: "api: {}".into(),
             credentials: Some("password: secret".into()),
             bouncer: Some("api_key: secret".into()),
+            pending_bouncer_backend: None,
             engine_running: true,
             bouncer_running: true,
             engine_service: Some(TransitionServiceState {
@@ -713,6 +724,7 @@ mod tests {
                 target: target.clone(),
                 backend: None,
                 changed: true,
+                bouncer_configured: None,
             },
         )
         .unwrap();
@@ -733,6 +745,7 @@ mod tests {
                 target,
                 backend: None,
                 changed: true,
+                bouncer_configured: None,
             },
         )
         .unwrap();
@@ -771,6 +784,7 @@ mod tests {
                 },
                 backend: None,
                 changed: true,
+                bouncer_configured: None,
             },
         )
         .unwrap();

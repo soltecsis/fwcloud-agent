@@ -388,6 +388,7 @@ pub struct CrowdSecRemoteMachineActivationResponse {
     pub machine_name: String,
     pub state: CrowdSecMachineState,
     pub local_remediation: bool,
+    pub bouncer_configured: Option<bool>,
     pub message: String,
 }
 
@@ -754,7 +755,7 @@ mod tests {
         CrowdSecLapiConnectivityCheckRequest, CrowdSecLapiConnectivityCheckResponse,
         CrowdSecMachineReplicationAction, CrowdSecMachineReplicationRequest,
         CrowdSecMachineReplicationResponse, CrowdSecMachineState, CrowdSecOperationRequest,
-        CrowdSecPackageStatus, CrowdSecRemoteMachineActivationRequest,
+        CrowdSecPackageStatus, CrowdSecRemoteMachineActivationRequest, CrowdSecRemoteMachineActivationResponse,
         CrowdSecRemoteMachineInstallResponse, CrowdSecRemoteMachineInstallState,
         CrowdSecRemoteMachineReauthenticationRequest,
         CrowdSecStepResult, CrowdSecStepStatus, CrowdSecUninstallResponse, CrowdSecUninstallStep,
@@ -990,6 +991,20 @@ mod tests {
         assert_eq!(response["installation_state"], "pending_validation");
         assert_eq!(response["local_remediation"], true);
         assert_eq!(response["bouncer_configured"], true);
+        assert!(response.get("bouncer_api_key").is_none());
+    }
+
+    #[test]
+    fn remote_machine_activation_reports_a_pending_bouncer_without_exposing_credentials() {
+        let response = serde_json::to_value(CrowdSecRemoteMachineActivationResponse {
+            machine_name: "fwcloud-web-01".to_string(),
+            state: CrowdSecMachineState::Validated,
+            local_remediation: true,
+            bouncer_configured: Some(false),
+            message: "Firewall Bouncer awaits the firewall policy".to_string(),
+        })
+        .unwrap();
+        assert_eq!(response["bouncer_configured"], false);
         assert!(response.get("bouncer_api_key").is_none());
     }
 

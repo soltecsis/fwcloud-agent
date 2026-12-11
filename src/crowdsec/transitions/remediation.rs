@@ -46,6 +46,8 @@ pub struct RemediationTransition {
     pub target: TransitionTarget,
     pub backend: Option<CrowdSecFirewallBackend>,
     pub changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bouncer_configured: Option<bool>,
     pub central_registration_cleanup_required: bool,
 }
 
@@ -172,6 +174,7 @@ pub async fn prepare(
         target: request.target.clone(),
         backend: request.backend,
         changed: true,
+        bouncer_configured: None,
         central_registration_cleanup_required: !request.target.local_remediation,
     };
     save(data, &state)?;
@@ -224,12 +227,12 @@ pub async fn activate(
             Some(progress),
         )
         .await
-        .map(|_| ())
+        .map(|response| Some(response.integration.state != bouncers::CrowdSecBouncerIntegrationState::PendingFirewallPolicy))
     } else {
         if request.bouncer_api_key.is_some() {
             return Err(conflict());
         }
-        bouncers::disable_local_remediation_with_progress(Some(progress)).await
+        bouncers::disable_local_remediation_with_progress(Some(progress)).await.map(|_| None)
     };
     if result.is_err() {
         state.phase = if state.target.local_remediation {
@@ -240,6 +243,7 @@ pub async fn activate(
         save(data, &state)?;
         return Err(result.err().unwrap_or_else(failed));
     }
+    state.bouncer_configured = result?;
     state.phase = TransitionPhase::ActivePendingFinalize;
     save(data, &state)?;
     progress.typed_message(
@@ -351,6 +355,7 @@ mod tests {
                 target: target.clone(),
                 backend: Some(CrowdSecFirewallBackend::Iptables),
                 changed: true,
+                bouncer_configured: None,
                 central_registration_cleanup_required: false,
             },
         )
@@ -375,6 +380,7 @@ mod tests {
                 target,
                 backend: Some(CrowdSecFirewallBackend::Iptables),
                 changed: true,
+                bouncer_configured: None,
                 central_registration_cleanup_required: false,
             },
         )
@@ -408,6 +414,7 @@ mod tests {
             target,
             backend: None,
             changed: true,
+            bouncer_configured: None,
             central_registration_cleanup_required: true,
         };
         save(data, &state).unwrap();
@@ -423,6 +430,30 @@ mod tests {
             TransitionPhase::RolledBack
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn transition_response_reports_a_pending_bouncer() {
+        let target = TransitionTarget {
+            mode: TransitionMode::Machine,
+            local_remediation: true,
+            machine_name: Some("fwcloud-node".into()),
+            lapi_url: Some("http://192.0.2.10:8080".into()),
+        };
+        let state = RemediationTransition {
+            kind: TransitionKind::Remediation,
+            transition_id: Uuid::new_v4(),
+            phase: TransitionPhase::ActivePendingFinalize,
+            expected: target.clone(),
+            target,
+            backend: Some(CrowdSecFirewallBackend::Nftables),
+            changed: true,
+            bouncer_configured: Some(false),
+            central_registration_cleanup_required: false,
+        };
+        let json = serde_json::to_value(state).unwrap();
+        assert_eq!(json["bouncer_configured"], false);
+        assert!(json.get("bouncer_api_key").is_none());
     }
     #[tokio::test]
     async fn requires_manual_recovery_when_the_activated_backup_is_missing() {
@@ -452,6 +483,7 @@ mod tests {
                 target,
                 backend: None,
                 changed: true,
+                bouncer_configured: None,
                 central_registration_cleanup_required: true,
             },
         )

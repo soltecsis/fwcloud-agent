@@ -46,6 +46,8 @@ pub struct LapiTransition {
     pub target: TransitionTarget,
     pub backend: Option<CrowdSecFirewallBackend>,
     pub changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bouncer_configured: Option<bool>,
     pub central_machine_cleanup_required: bool,
     pub central_bouncer_cleanup_required: bool,
 }
@@ -171,6 +173,7 @@ pub async fn prepare(
         target: request.target.clone(),
         backend: request.backend,
         changed: true,
+        bouncer_configured: None,
         central_machine_cleanup_required: !request.machine_connectivity_pending,
         central_bouncer_cleanup_required: !request.machine_connectivity_pending
             && request.expected.local_remediation,
@@ -213,29 +216,32 @@ pub async fn activate(
         CrowdSecProgressMessageType::Info,
         "Restoring CrowdSec local Local API credentials",
     );
-    let result: Result<()> = async {
+    let result: Result<bool> = async {
         if state.expected.local_remediation {
             bouncers::disable_local_remediation_with_progress(Some(progress)).await?;
         }
         lapi::restore_lapi().await?;
-        bouncers::install_with_backend_and_progress(
+        let response = bouncers::install_with_backend_and_progress(
             state.backend.ok_or_else(conflict)?,
             Some(progress),
         )
         .await?;
-        Ok(())
+        Ok(response.integration.state != bouncers::CrowdSecBouncerIntegrationState::PendingFirewallPolicy)
     }
     .await;
-    if let Err(error) = result {
-        state.phase = TransitionPhase::RecoveryRequired;
-        save(data, &state)?;
-        return Err(error);
-    }
+    state.bouncer_configured = Some(match result {
+        Ok(configured) => configured,
+        Err(error) => {
+            state.phase = TransitionPhase::RecoveryRequired;
+            save(data, &state)?;
+            return Err(error);
+        }
+    });
     state.phase = TransitionPhase::ActivePendingFinalize;
     save(data, &state)?;
     progress.typed_message(
         CrowdSecProgressMessageType::Success,
-        "CrowdSec LAPI and local remediation are active",
+        if state.bouncer_configured == Some(true) { "CrowdSec LAPI and local remediation are active" } else { "CrowdSec LAPI is active; local remediation awaits the firewall policy" },
     );
     Ok(state)
 }
@@ -346,6 +352,7 @@ mod tests {
                 target: target.clone(),
                 backend: Some(CrowdSecFirewallBackend::Iptables),
                 changed: true,
+                bouncer_configured: None,
                 central_machine_cleanup_required: false,
                 central_bouncer_cleanup_required: false,
             },
@@ -368,6 +375,7 @@ mod tests {
                 target,
                 backend: Some(CrowdSecFirewallBackend::Iptables),
                 changed: true,
+                bouncer_configured: None,
                 central_machine_cleanup_required: false,
                 central_bouncer_cleanup_required: false,
             },
@@ -405,6 +413,7 @@ mod tests {
             },
             backend: Some(CrowdSecFirewallBackend::Iptables),
             changed: true,
+            bouncer_configured: None,
             central_machine_cleanup_required: true,
             central_bouncer_cleanup_required: false,
         };
@@ -449,6 +458,7 @@ mod tests {
                 },
                 backend: Some(CrowdSecFirewallBackend::Iptables),
                 changed: true,
+                bouncer_configured: None,
                 central_machine_cleanup_required: true,
                 central_bouncer_cleanup_required: false,
             },
