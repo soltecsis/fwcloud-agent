@@ -1189,11 +1189,12 @@ mod tests {
         fs::write(&backup_path, "previous policy").unwrap();
 
         assert!(HttpFiles::named_policy_backup(&[], &script, backup_name).is_err());
-        assert!(HttpFiles::named_policy_backup(&[script.clone()], &script, backup_name).is_ok());
+        let configured_paths = std::slice::from_ref(&script);
+        assert!(HttpFiles::named_policy_backup(configured_paths, &script, backup_name).is_ok());
         fs::remove_file(&backup_path).unwrap();
-        assert!(HttpFiles::named_policy_backup(&[script.clone()], &script, backup_name).is_err());
+        assert!(HttpFiles::named_policy_backup(configured_paths, &script, backup_name).is_err());
         std::os::unix::fs::symlink(&script_path, &backup_path).unwrap();
-        assert!(HttpFiles::named_policy_backup(&[script.clone()], &script, backup_name).is_err());
+        assert!(HttpFiles::named_policy_backup(configured_paths, &script, backup_name).is_err());
 
         fs::remove_dir_all(tmp_dir).unwrap();
     }
