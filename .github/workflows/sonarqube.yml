@@ -1,0 +1,74 @@
+name: SonarQube
+
+on:
+  push:
+    branches: [ENS, devel]
+  pull_request:
+    branches: [ENS, devel]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ANALYSIS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  sonar:
+    # Fork PRs and Dependabot do not have the SonarQube token.
+    if: >-
+      ${{ github.repository == 'soltecsis/fwcloud-agent' &&
+          github.actor != 'dependabot[bot]' &&
+          ((github.event_name == 'push' && !github.event.deleted) ||
+           (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.user.login != 'dependabot[bot]')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ env.ANALYSIS_COMMIT }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-suffix: -sonar-${{ hashFiles('.github/coverage-tools.toml') }}
+
+      - name: Install verified coverage tools
+        run: python3 .github/scripts/install-coverage-tools.py
+
+      - name: Run Clippy and export SonarQube diagnostics
+        run: |
+          mkdir -p target/sonar
+          if ! cargo clippy --all-targets --locked --message-format=json \
+            -- -D warnings > target/sonar/clippy.json; then
+            jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' target/sonar/clippy.json
+            exit 1
+          fi
+          jq -es 'any(.[]; .reason == "build-finished" and .success == true)' \
+            target/sonar/clippy.json > /dev/null
+
+      - name: Run tests and generate LCOV
+        run: |
+          cargo llvm-cov nextest --profile ci --locked --no-tests=fail \
+            --ignore-filename-regex '(^|/)(tests|examples|benches|target|generated|vendor)/|(^|/)[^/]*[_-]tests\.rs$' \
+            --remap-path-prefix --lcov --output-path target/sonar/lcov.info
+          if ! grep -q '^SF:src/' target/sonar/lcov.info; then
+            echo '::error::LLVM did not generate LCOV records for src/.'
+            exit 1
+          fi
+
+      - name: Verify the committed lockfile is unchanged
+        if: ${{ always() }}
+        run: git diff --exit-code -- Cargo.lock
+
+      - name: Run SonarQube analysis and wait for the Quality Gate
+        uses: SonarSource/sonarqube-scan-action@d209202bc7d53ff1cc128f7f907dac145c9d6ae9 # v8.3.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          scannerVersion: 8.1.0.6389
+          skipSignatureVerification: false

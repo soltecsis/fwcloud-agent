@@ -1,0 +1,43 @@
+name: Gitleaks
+
+on:
+  push:
+    branches: [ENS, devel]
+  pull_request:
+    branches: [ENS, devel]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ANALYSIS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  secrets:
+    name: FWCloud-Agent Secrets
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ env.ANALYSIS_COMMIT }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install and verify Gitleaks
+        run: python3 .github/scripts/gitleaks-ci.py install
+      - name: Prepare scan
+        run: python3 .github/scripts/gitleaks-ci.py prepare
+      - name: Scan Git commits
+        id: scan
+        run: python3 .github/scripts/gitleaks-ci.py scan
+      - name: Validate scan result
+        if: ${{ always() && steps.scan.outcome != 'skipped' }}
+        env:
+          GITLEAKS_EXIT_CODE: ${{ steps.scan.outputs.exit_code }}
+          GITLEAKS_LOG_BYTES: ${{ steps.scan.outputs.log_bytes }}
+        run: python3 .github/scripts/gitleaks-ci.py validate
+      - name: Remove private findings
+        if: ${{ always() }}
+        run: python3 .github/scripts/gitleaks-ci.py cleanup

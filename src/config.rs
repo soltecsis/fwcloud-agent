@@ -34,6 +34,16 @@ use validator::Validate; // A trait that the Validate derive will impl
 use crate::errors::Result;
 use crate::utils::ws::WsData;
 
+const API_KEY_PLACEHOLDER: &str =
+    "REPLACE_WITH_A_UNIQUE_API_KEY_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX";
+
+fn reject_placeholder_api_key(value: &str) -> std::result::Result<(), validator::ValidationError> {
+    if value == API_KEY_PLACEHOLDER {
+        return Err(validator::ValidationError::new("placeholder_api_key"));
+    }
+    Ok(())
+}
+
 pub struct MyMutex {
     pub openvpn: Arc<tokio::sync::Mutex<u8>>,
     pub wireguard: Arc<tokio::sync::Mutex<u8>>,
@@ -45,10 +55,10 @@ pub struct MyMutex {
 
 #[derive(Validate)]
 pub struct Config {
-    pub etc_dir: &'static str,
-    pub tmp_dir: &'static str,
-    pub data_dir: &'static str,
-    pub plugins_dir: &'static str,
+    pub etc_dir: String,
+    pub tmp_dir: String,
+    pub data_dir: String,
+    pub plugins_dir: String,
 
     pub enable_env_logger: bool,
     pub startup_warnings: Vec<String>,
@@ -75,6 +85,7 @@ pub struct Config {
 
     #[validate(regex(path = "crate::utils::myregex::ALPHA_NUM_2"))]
     #[validate(length(min = 16, max = 128))]
+    #[validate(custom(function = "reject_placeholder_api_key"))]
     pub api_key: String,
 
     #[validate(regex(
@@ -83,6 +94,8 @@ pub struct Config {
     ))]
     fwcloud_script_paths_list: String,
     pub fwcloud_script_paths: Vec<String>,
+
+    pub command_executor: Arc<dyn crate::CommandExecutor>,
 
     pub mutex: MyMutex,
 
@@ -132,37 +145,72 @@ impl Config {
             }
         }
 
+        Self::initialize(
+            "./etc".into(),
+            "./tmp".into(),
+            "./data".into(),
+            "./plugins".into(),
+            true,
+            startup_warnings,
+        )
+    }
+
+    /// Construct an application with explicit paths, without loading or changing the environment.
+    pub fn with_runtime_dirs(
+        etc_dir: String,
+        tmp_dir: String,
+        data_dir: String,
+        plugins_dir: String,
+    ) -> Result<Self> {
+        Self::initialize(etc_dir, tmp_dir, data_dir, plugins_dir, false, vec![])
+    }
+
+    fn initialize(
+        etc_dir: String,
+        tmp_dir: String,
+        data_dir: String,
+        plugins_dir: String,
+        from_environment: bool,
+        startup_warnings: Vec<String>,
+    ) -> Result<Self> {
+        let env_var = |key| {
+            if from_environment {
+                env::var(key)
+            } else {
+                Err(env::VarError::NotPresent)
+            }
+        };
         let mut cfg = Config {
-            etc_dir: "./etc",
-            tmp_dir: "./tmp",
-            data_dir: "./data",
-            plugins_dir: "./plugins",
+            etc_dir,
+            tmp_dir,
+            data_dir,
+            plugins_dir,
 
             enable_env_logger: true,
             startup_warnings,
 
-            bind_ip: env::var("BIND_IP").unwrap_or_else(|_| String::from("0.0.0.0")),
-            bind_port: env::var("BIND_PORT")
+            bind_ip: env_var("BIND_IP").unwrap_or_else(|_| String::from("0.0.0.0")),
+            bind_port: env_var("BIND_PORT")
                 .unwrap_or_else(|_| String::from("33033"))
                 .parse::<u16>()
                 .unwrap_or(33033),
-            workers: env::var("WORKERS")
+            workers: env_var("WORKERS")
                 .unwrap_or_else(|_| String::from("5"))
                 .parse::<usize>()
                 .unwrap_or(5),
-            enable_tls: env::var("ENABLE_SSL")
+            enable_tls: env_var("ENABLE_SSL")
                 .unwrap_or_else(|_| String::from("true"))
                 .parse::<bool>()
                 .unwrap_or(true),
 
-            allowed_ips_list: env::var("ALLOWED_IPS").unwrap_or_else(|_| String::from("")),
+            allowed_ips_list: env_var("ALLOWED_IPS").unwrap_or_else(|_| String::from("")),
             allowed_ips: vec![],
 
-            enable_api_key: env::var("ENABLE_API_KEY")
+            enable_api_key: env_var("ENABLE_API_KEY")
                 .unwrap_or_else(|_| String::from("true"))
                 .parse::<bool>()
                 .unwrap_or(true),
-            api_key: env::var("API_KEY").unwrap_or_else(|_| {
+            api_key: env_var("API_KEY").unwrap_or_else(|_| {
                 rand::rng()
                     .sample_iter(Alphanumeric)
                     .take(64)
@@ -170,10 +218,12 @@ impl Config {
                     .collect()
             }),
 
-            fwcloud_script_paths_list: env::var("FWCLOUD_SCRIPT_PATHS").unwrap_or_else(|_| {
+            fwcloud_script_paths_list: env_var("FWCLOUD_SCRIPT_PATHS").unwrap_or_else(|_| {
                 String::from("/etc/fwcloud/fwcloud.sh,/config/scripts/post-config.d/fwcloud.sh")
             }),
             fwcloud_script_paths: vec![],
+
+            command_executor: Arc::new(crate::SystemCommands),
 
             mutex: MyMutex {
                 openvpn: Arc::new(tokio::sync::Mutex::new(0)),
@@ -209,9 +259,9 @@ impl Config {
         }
 
         // Create config and temporary directories if don't exist.
-        fs::create_dir_all(cfg.etc_dir)?;
-        fs::create_dir_all(cfg.tmp_dir)?;
-        fs::create_dir_all(cfg.data_dir)?;
+        fs::create_dir_all(&cfg.etc_dir)?;
+        fs::create_dir_all(&cfg.tmp_dir)?;
+        fs::create_dir_all(&cfg.data_dir)?;
 
         Ok(cfg)
     }
@@ -300,159 +350,5 @@ impl Config {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serial_test::serial;
-    use uuid::Uuid;
-
-    #[test]
-    #[serial]
-    fn removes_deprecated_openvpn_status_options_from_env_file() -> std::io::Result<()> {
-        let path = format!("./tests/playground/tmp/.env_{}", Uuid::new_v4());
-        fs::write(
-            &path,
-            [
-                "API_KEY=\"test\"",
-                "# Deprecated OpenVPN status files",
-                "# Comma separated list of full paths of OpenVPN server status files",
-                "OPENVPN_STATUS_FILES=\"/run/openvpn/server.status\"",
-                "# Sampling interval in seconds for the OpenVPN status collector thread.",
-                "OPENVPN_STATUS_SAMPLING_INTERVAL=30",
-                "# Maximum number of lines returned per OpenVPN status request.",
-                "OPENVPN_STATUS_REQUEST_MAX_LINES=1000",
-                "# Maximum cache size for OpenVPN status content.",
-                "OPENVPN_STATUS_CACHE_MAX_SIZE=10485760",
-                "",
-            ]
-            .join("\n"),
-        )?;
-
-        env::set_var("OPENVPN_STATUS_FILES", "/run/openvpn/server.status");
-        env::set_var("OPENVPN_STATUS_SAMPLING_INTERVAL", "30");
-        env::set_var("OPENVPN_STATUS_REQUEST_MAX_LINES", "1000");
-        env::set_var("OPENVPN_STATUS_CACHE_MAX_SIZE", "10485760");
-        let removed = Config::remove_deprecated_openvpn_status_options(Path::new(&path))?;
-
-        let data = fs::read_to_string(&path)?;
-        assert_eq!(
-            removed,
-            vec![
-                "OPENVPN_STATUS_FILES",
-                "OPENVPN_STATUS_SAMPLING_INTERVAL",
-                "OPENVPN_STATUS_REQUEST_MAX_LINES",
-                "OPENVPN_STATUS_CACHE_MAX_SIZE"
-            ]
-        );
-        assert!(!data.contains("OPENVPN_STATUS_FILES"));
-        assert!(!data.contains("OPENVPN_STATUS_SAMPLING_INTERVAL"));
-        assert!(!data.contains("OPENVPN_STATUS_REQUEST_MAX_LINES"));
-        assert!(!data.contains("OPENVPN_STATUS_CACHE_MAX_SIZE"));
-        assert!(!data.contains("Deprecated OpenVPN status files"));
-        assert!(!data.contains("Comma separated list of full paths"));
-        assert!(!data.contains("Sampling interval in seconds"));
-        assert!(!data.contains("Maximum number of lines"));
-        assert!(!data.contains("Maximum cache size"));
-        assert!(env::var("OPENVPN_STATUS_FILES").is_err());
-        assert!(env::var("OPENVPN_STATUS_SAMPLING_INTERVAL").is_err());
-        assert!(env::var("OPENVPN_STATUS_REQUEST_MAX_LINES").is_err());
-        assert!(env::var("OPENVPN_STATUS_CACHE_MAX_SIZE").is_err());
-
-        fs::remove_file(path)?;
-        Ok(())
-    }
-
-    #[test]
-    #[serial]
-    fn removes_commented_deprecated_openvpn_status_options_from_env_file() -> std::io::Result<()> {
-        let path = format!("./tests/playground/tmp/.env_{}", Uuid::new_v4());
-        fs::write(
-            &path,
-            [
-                "API_KEY=\"test\"",
-                "# Deprecated OpenVPN status files",
-                "# Comma separated list of full paths of OpenVPN server status files",
-                "# OPENVPN_STATUS_FILES=\"/run/openvpn/server.status\"",
-                "# Sampling interval in seconds for the OpenVPN status collector thread.",
-                "# OPENVPN_STATUS_SAMPLING_INTERVAL=30",
-                "# Maximum number of lines returned per OpenVPN status request.",
-                "# OPENVPN_STATUS_REQUEST_MAX_LINES=1000",
-                "# Maximum cache size for OpenVPN status content.",
-                "# OPENVPN_STATUS_CACHE_MAX_SIZE=10485760",
-                "",
-            ]
-            .join("\n"),
-        )?;
-
-        env::set_var("OPENVPN_STATUS_FILES", "/run/openvpn/server.status");
-        env::set_var("OPENVPN_STATUS_SAMPLING_INTERVAL", "30");
-        env::set_var("OPENVPN_STATUS_REQUEST_MAX_LINES", "1000");
-        env::set_var("OPENVPN_STATUS_CACHE_MAX_SIZE", "10485760");
-        let removed = Config::remove_deprecated_openvpn_status_options(Path::new(&path))?;
-
-        let data = fs::read_to_string(&path)?;
-        assert_eq!(
-            removed,
-            vec![
-                "OPENVPN_STATUS_FILES",
-                "OPENVPN_STATUS_SAMPLING_INTERVAL",
-                "OPENVPN_STATUS_REQUEST_MAX_LINES",
-                "OPENVPN_STATUS_CACHE_MAX_SIZE"
-            ]
-        );
-        assert!(!data.contains("OPENVPN_STATUS_FILES"));
-        assert!(!data.contains("OPENVPN_STATUS_SAMPLING_INTERVAL"));
-        assert!(!data.contains("OPENVPN_STATUS_REQUEST_MAX_LINES"));
-        assert!(!data.contains("OPENVPN_STATUS_CACHE_MAX_SIZE"));
-        assert!(!data.contains("Deprecated OpenVPN status files"));
-        assert!(!data.contains("Comma separated list of full paths"));
-        assert!(!data.contains("Sampling interval in seconds"));
-        assert!(!data.contains("Maximum number of lines"));
-        assert!(!data.contains("Maximum cache size"));
-        assert!(env::var("OPENVPN_STATUS_FILES").is_err());
-        assert!(env::var("OPENVPN_STATUS_SAMPLING_INTERVAL").is_err());
-        assert!(env::var("OPENVPN_STATUS_REQUEST_MAX_LINES").is_err());
-        assert!(env::var("OPENVPN_STATUS_CACHE_MAX_SIZE").is_err());
-
-        fs::remove_file(path)?;
-        Ok(())
-    }
-
-    #[test]
-    #[serial]
-    fn removes_extra_blank_line_after_deprecated_openvpn_status_files() -> std::io::Result<()> {
-        let path = format!("./tests/playground/tmp/.env_{}", Uuid::new_v4());
-        fs::write(
-            &path,
-            [
-                "API_KEY=\"test\"",
-                "",
-                "# Comma separated list of paths allowed for a fwcloud.sh script.",
-                "# FWCLOUD_SCRIPT_PATHS=\"/etc/fwcloud/fwcloud.sh,/config/scripts/post-config.d/fwcloud.sh\"",
-                "",
-                "# Deprecated OpenVPN status files",
-                "# Comma separated list of full paths of OpenVPN server status files",
-                "OPENVPN_STATUS_FILES=\"/run/openvpn/server.status\"",
-                "",
-                "# Sampling interval in seconds for the OpenVPN status collector thread.",
-                "# OPENVPN_STATUS_SAMPLING_INTERVAL=30",
-                "",
-            ]
-            .join("\n"),
-        )?;
-
-        let removed = Config::remove_deprecated_openvpn_status_options(Path::new(&path))?;
-
-        let data = fs::read_to_string(&path)?;
-        assert_eq!(
-            removed,
-            vec!["OPENVPN_STATUS_FILES", "OPENVPN_STATUS_SAMPLING_INTERVAL"]
-        );
-        assert!(!data.contains("OPENVPN_STATUS_FILES"));
-        assert!(!data.contains("OPENVPN_STATUS_SAMPLING_INTERVAL"));
-        assert!(!data.contains("\n\n\n"));
-        assert!(data.contains("# FWCLOUD_SCRIPT_PATHS=\"/etc/fwcloud/fwcloud.sh,/config/scripts/post-config.d/fwcloud.sh\""));
-
-        fs::remove_file(path)?;
-        Ok(())
-    }
-}
+#[path = "config_tests.rs"]
+mod tests;

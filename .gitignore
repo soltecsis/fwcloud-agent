@@ -5,9 +5,15 @@
 /tmp
 /data
 .env
+/reports/
+/.scannerwork/
+/packages
+__pycache__/
 
 /tests/playground/tmp/*
 !/tests/playground/tmp/.gitkeep
 
 /tests/playground/data/*
 !/tests/playground/data/.gitkeep
+
+/cobertura.xml
