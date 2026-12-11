@@ -106,10 +106,10 @@ impl Config {
     #[cfg(test)]
     pub(crate) fn policy_test_config(script_paths: Vec<String>) -> Self {
         Self {
-            etc_dir: ".",
-            tmp_dir: ".",
-            data_dir: ".",
-            plugins_dir: ".",
+            etc_dir: ".".into(),
+            tmp_dir: ".".into(),
+            data_dir: ".".into(),
+            plugins_dir: ".".into(),
             enable_env_logger: false,
             startup_warnings: vec![],
             bind_ip: String::from("127.0.0.1"),
@@ -122,6 +122,7 @@ impl Config {
             api_key: String::new(),
             fwcloud_script_paths_list: String::new(),
             fwcloud_script_paths: script_paths,
+            command_executor: Arc::new(crate::SystemCommands),
             mutex: MyMutex {
                 openvpn: Arc::new(tokio::sync::Mutex::new(0)),
                 wireguard: Arc::new(tokio::sync::Mutex::new(0)),

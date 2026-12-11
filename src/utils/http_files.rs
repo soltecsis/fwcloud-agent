@@ -102,15 +102,15 @@ pub struct HttpFiles<'a> {
     structured_policy_progress: bool,
 }
 
-impl HttpFiles {
+impl<'a> HttpFiles<'a> {
     pub fn restore_named_policy(
-        cfg: &Config,
+        cfg: &'a Config,
         script_path: &str,
         backup_name: &str,
         ws_id: Option<Uuid>,
         structured: bool,
     ) -> Result<HttpResponse> {
-        let mut files = Self::new(cfg.tmp_dir, false);
+        let mut files = Self::new(&cfg.tmp_dir, false);
         files.structured_policy_progress = structured;
         if let Some(ws_id) = ws_id {
             if ws_id.is_nil() || !cfg.ws_map.lock().unwrap().contains_key(&ws_id) {
@@ -166,7 +166,7 @@ impl HttpFiles {
         })
     }
 
-    pub fn new(tmp_dir: &'static str, create_dst_dir: bool) -> Self {
+    pub fn new(tmp_dir: &'a str, create_dst_dir: bool) -> Self {
         HttpFiles {
             tmp_dir,
             dst_dir: String::from(""),
@@ -795,7 +795,7 @@ mod tests {
     fn legacy_progress_messages_are_plain_text() {
         let cfg = Config::policy_test_config(vec![]);
         let ws = FwcAgentWs::new(cfg.ws_map.clone());
-        let mut files = HttpFiles::new(cfg.tmp_dir, false);
+        let mut files = HttpFiles::new(&cfg.tmp_dir, false);
         files.ws_id = ws.get_id();
         let phase = files.start_policy_phase(&cfg, "backup");
         files.push_policy_message(&cfg, &phase, "info", "Checking previous firewall script");

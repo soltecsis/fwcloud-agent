@@ -548,7 +548,7 @@ async fn upload_and_run(
         let _mutex_data = mutex.lock().await;
         debug!("Script mutex locked (thread id: {})", thread_id::get());
 
-        res = HttpFiles::new(cfg.tmp_dir, false)
+        res = HttpFiles::new(&cfg.tmp_dir, false)
             .with_structured_policy_progress(structured_policy_progress(&request))
             .fwcloud_script(payload, &cfg)
             .await?;
