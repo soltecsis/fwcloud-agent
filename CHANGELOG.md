@@ -5,15 +5,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
 ## Added
+
 - Back up the installed policy and restore and load it when a new installation fails.
 - Expose installed and historical policy scripts with compilation and installation dates, including operations to view and compare eligible scripts and validation of backup names.
 - Support API-assigned policy backup names and a recovery endpoint for coordinated cluster installations.
 - Stream identified policy installation and recovery phases, including backup and recovery progress and final output without a trailing newline, so the API can synchronize progress and completion.
 - Remove expired policy script backups through a dedicated cleanup endpoint while preserving installed scripts.
 - Upload a policy script temporarily without installing it, compare it with an installed script, and remove it after comparison.
+- Add a SonarQube quality gate that uses Clippy diagnostics and LLVM coverage from nextest.
+- Scan Git history for secrets with Gitleaks and scan Cargo dependencies with Trivy, which also generates a CycloneDX SBOM.
+
+## Changed
+
+- Pin the Rust toolchain and the coverage tools used by the SonarQube workflow.
 
 ## Fixed
+
 - Accept dots in OpenVPN and WireGuard systemd service instance names.
 - Report the correct package name when a plugin dependency is already installed.
 - Remove the unused Actix cookie feature and update the URL dependency to address security advisories.

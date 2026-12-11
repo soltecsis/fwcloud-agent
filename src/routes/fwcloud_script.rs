@@ -502,7 +502,7 @@ async fn delete_temporary(
         debug!("Script mutex locked (thread id: {})", thread_id::get());
         let path = temporary_policy_path(&request.file, &cfg.fwcloud_script_paths)
             .ok_or_else(|| FwcError::BadRequest(String::from("Invalid temporary policy path")))?;
-        fs::remove_file(path)?;
+        tokio::fs::remove_file(path).await?;
         debug!("Releasing script mutex (thread id: {})", thread_id::get());
     } // End of mutex scope.
     Ok(HttpResponse::Ok().finish())
