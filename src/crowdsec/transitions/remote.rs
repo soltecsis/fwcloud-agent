@@ -103,8 +103,7 @@ fn backup_path(data: &str, id: Uuid) -> PathBuf {
 }
 
 fn staged_credentials_path(id: Uuid) -> PathBuf {
-    Path::new(CREDENTIALS)
-        .with_file_name(format!(".fwcloud-crowdsec-transition-{id}.credentials"))
+    Path::new(CREDENTIALS).with_file_name(format!(".fwcloud-crowdsec-transition-{id}.credentials"))
 }
 
 async fn stash_credentials(id: Uuid) -> Result<Option<PathBuf>> {
@@ -207,9 +206,7 @@ async fn disable_service_if_present(name: &str) -> Result<()> {
     .await
     .map_err(|_| failed())?
     .map_err(|_| failed())?;
-    if !output.status.success()
-        || String::from_utf8_lossy(&output.stdout).trim() == "not-found"
-    {
+    if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() == "not-found" {
         return Ok(());
     }
     service("disable --now", name).await
@@ -408,7 +405,9 @@ pub async fn prepare(
         "Active CrowdSec decisions are not migrated to the new Local API",
     );
     let backup = backup().await?;
-    tokio::fs::create_dir_all(directory(data)).await.map_err(|_| failed())?;
+    tokio::fs::create_dir_all(directory(data))
+        .await
+        .map_err(|_| failed())?;
     tokio::fs::set_permissions(directory(data), std::fs::Permissions::from_mode(0o700))
         .await
         .map_err(|_| failed())?;

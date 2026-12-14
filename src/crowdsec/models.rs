@@ -755,9 +755,9 @@ mod tests {
         CrowdSecLapiConnectivityCheckRequest, CrowdSecLapiConnectivityCheckResponse,
         CrowdSecMachineReplicationAction, CrowdSecMachineReplicationRequest,
         CrowdSecMachineReplicationResponse, CrowdSecMachineState, CrowdSecOperationRequest,
-        CrowdSecPackageStatus, CrowdSecRemoteMachineActivationRequest, CrowdSecRemoteMachineActivationResponse,
-        CrowdSecRemoteMachineInstallResponse, CrowdSecRemoteMachineInstallState,
-        CrowdSecRemoteMachineReauthenticationRequest,
+        CrowdSecPackageStatus, CrowdSecRemoteMachineActivationRequest,
+        CrowdSecRemoteMachineActivationResponse, CrowdSecRemoteMachineInstallResponse,
+        CrowdSecRemoteMachineInstallState, CrowdSecRemoteMachineReauthenticationRequest,
         CrowdSecStepResult, CrowdSecStepStatus, CrowdSecUninstallResponse, CrowdSecUninstallStep,
     };
 
@@ -916,10 +916,12 @@ mod tests {
 
         assert_eq!(request.lapi_url, "http://192.0.2.10:8080");
         assert!(serde_json::from_str::<CrowdSecLapiConnectivityCheckRequest>(r#"{}"#).is_err());
-        assert!(serde_json::from_str::<CrowdSecLapiConnectivityCheckRequest>(
-            r#"{"lapi_url":"http://192.0.2.10:8080","machine_name":"unexpected"}"#,
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<CrowdSecLapiConnectivityCheckRequest>(
+                r#"{"lapi_url":"http://192.0.2.10:8080","machine_name":"unexpected"}"#,
+            )
+            .is_err()
+        );
     }
 
     #[test]

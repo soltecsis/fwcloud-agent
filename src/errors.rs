@@ -228,7 +228,10 @@ mod tests {
     async fn crowdsec_errors_preserve_status_and_json_contract() {
         for (code, expected_status) in [
             (errors::TRANSITION_UNSUPPORTED, StatusCode::NOT_IMPLEMENTED),
-            (errors::UNINSTALL_CONFIRMATION_REQUIRED, StatusCode::BAD_REQUEST),
+            (
+                errors::UNINSTALL_CONFIRMATION_REQUIRED,
+                StatusCode::BAD_REQUEST,
+            ),
             (errors::INVALID_COMMAND, StatusCode::BAD_REQUEST),
             (errors::MACHINE_PROTECTED, StatusCode::CONFLICT),
             (errors::COMMAND_FAILED, StatusCode::INTERNAL_SERVER_ERROR),
@@ -254,7 +257,10 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["code"], errors::COLLECTION_ACQUISITION_PATH_CONFLICT);
         assert_eq!(body["path"], "/var/log/example.log");
-        assert_eq!(body["conflicting_file_path"], "/etc/crowdsec/acquis.d/example.yaml");
+        assert_eq!(
+            body["conflicting_file_path"],
+            "/etc/crowdsec/acquis.d/example.yaml"
+        );
     }
 
     #[actix_web::test]

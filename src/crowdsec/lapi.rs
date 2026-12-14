@@ -53,10 +53,10 @@ use crate::{
         models::{
             CrowdSecCentralLapiConfigureResponse, CrowdSecFirewallBackend,
             CrowdSecLapiConnectivityCheckResponse, CrowdSecLapiReplicationReadinessResponse,
-            CrowdSecMachine,
-            CrowdSecMachineCredentialsExportResponse, CrowdSecMachineRemoveResponse,
-            CrowdSecMachineReplicationAction, CrowdSecMachineReplicationResponse,
-            CrowdSecMachineState, CrowdSecMachineValidationResponse, CrowdSecMachinesResponse,
+            CrowdSecMachine, CrowdSecMachineCredentialsExportResponse,
+            CrowdSecMachineRemoveResponse, CrowdSecMachineReplicationAction,
+            CrowdSecMachineReplicationResponse, CrowdSecMachineState,
+            CrowdSecMachineValidationResponse, CrowdSecMachinesResponse,
             CrowdSecRemoteMachineActivationResponse, CrowdSecRemoteMachineInstallResponse,
             CrowdSecRemoteMachineInstallState,
         },
@@ -464,12 +464,14 @@ pub async fn install_remote_machine(
     validate_machine_name(machine_name)?;
     let lapi_url = remote_lapi_url(lapi_url)?;
     let bouncer_api_key = if local_remediation {
-        let api_key = bouncer_api_key.filter(|api_key| !api_key.is_empty()).ok_or_else(|| {
-            FwcError::crowdsec(
-                crate::crowdsec::errors::BOUNCER_INVALID,
-                "CrowdSec Firewall Bouncer API key is required for local remediation",
-            )
-        })?;
+        let api_key = bouncer_api_key
+            .filter(|api_key| !api_key.is_empty())
+            .ok_or_else(|| {
+                FwcError::crowdsec(
+                    crate::crowdsec::errors::BOUNCER_INVALID,
+                    "CrowdSec Firewall Bouncer API key is required for local remediation",
+                )
+            })?;
         bouncers::validate_api_key(api_key)?;
         Some(api_key)
     } else {
@@ -607,8 +609,8 @@ pub async fn install_remote_machine(
             progress,
         )
         .await?;
-        let configured =
-            bouncer.integration.state != bouncers::CrowdSecBouncerIntegrationState::PendingFirewallPolicy;
+        let configured = bouncer.integration.state
+            != bouncers::CrowdSecBouncerIntegrationState::PendingFirewallPolicy;
         if configured {
             emit_success(progress, "Local CrowdSec Firewall Bouncer is configured");
         }
@@ -693,7 +695,10 @@ pub async fn activate_remote_machine(
             progress,
         )
         .await?;
-        Some(bouncer.integration.state != bouncers::CrowdSecBouncerIntegrationState::PendingFirewallPolicy)
+        Some(
+            bouncer.integration.state
+                != bouncers::CrowdSecBouncerIntegrationState::PendingFirewallPolicy,
+        )
     } else {
         None
     };
@@ -708,7 +713,8 @@ pub async fn activate_remote_machine(
         local_remediation,
         bouncer_configured,
         message: if bouncer_configured == Some(false) {
-            "CrowdSec machine is validated and running; Firewall Bouncer awaits the firewall policy".to_string()
+            "CrowdSec machine is validated and running; Firewall Bouncer awaits the firewall policy"
+                .to_string()
         } else if local_remediation {
             "CrowdSec machine is validated, running and configured for local remediation"
                 .to_string()
@@ -1088,13 +1094,20 @@ fn remote_lapi_host_is_loopback(host: Host<&str>) -> bool {
     match host {
         Host::Domain(host) => matches!(
             host.trim_end_matches('.').to_ascii_lowercase().as_str(),
-            "localhost" | "localhost.localdomain" | "ip6-localhost" | "ip6-loopback" | "loopback" | "lo"
+            "localhost"
+                | "localhost.localdomain"
+                | "ip6-localhost"
+                | "ip6-loopback"
+                | "loopback"
+                | "lo"
         ),
         Host::Ipv4(address) => address.is_loopback(),
-        Host::Ipv6(address) => address.is_loopback()
-            || address
-                .to_ipv4_mapped()
-                .is_some_and(|mapped| mapped.is_loopback()),
+        Host::Ipv6(address) => {
+            address.is_loopback()
+                || address
+                    .to_ipv4_mapped()
+                    .is_some_and(|mapped| mapped.is_loopback())
+        }
     }
 }
 
@@ -1189,7 +1202,10 @@ fn remote_lapi_connectivity_check_error(
                     | LAPI_CONNECTION_REFUSED
                     | LAPI_CONNECTION_TIMEOUT
                     | LAPI_CONNECTION_FAILED
-            ) => *code,
+            ) =>
+        {
+            *code
+        }
         _ => LAPI_UNREACHABLE,
     };
     let message = match error_code {
@@ -1559,9 +1575,9 @@ mod tests {
 
     use super::{
         central_lapi_configuration, central_lapi_listen_uri, check_remote_lapi_connectivity,
-        finish_machine_replication_command, machine_credentials_from_contents, machine_from_json,
-        machine_has_loopback_address, machine_reauthentication_required_message,
-        machine_replication_plan, machines_from_json, lapi_url, remote_lapi_connection_error,
+        finish_machine_replication_command, lapi_url, machine_credentials_from_contents,
+        machine_from_json, machine_has_loopback_address, machine_reauthentication_required_message,
+        machine_replication_plan, machines_from_json, remote_lapi_connection_error,
         remote_lapi_connectivity_check_error, remote_lapi_connectivity_error_code,
         remote_lapi_socket_address, remote_lapi_url, remote_machine_configuration,
         remove_listener_backup_at, remove_temporary_replication_credentials_file,
@@ -1837,23 +1853,14 @@ mod tests {
         );
 
         assert!(!refused.reachable);
-        assert_eq!(
-            refused.error_code.as_deref(),
-            Some(LAPI_CONNECTION_REFUSED)
-        );
-        assert_eq!(
-            refused.message,
-            "CrowdSec Local API connection was refused"
-        );
+        assert_eq!(refused.error_code.as_deref(), Some(LAPI_CONNECTION_REFUSED));
+        assert_eq!(refused.message, "CrowdSec Local API connection was refused");
         assert!(!timed_out.reachable);
         assert_eq!(
             timed_out.error_code.as_deref(),
             Some(LAPI_CONNECTION_TIMEOUT)
         );
-        assert_eq!(
-            timed_out.message,
-            "CrowdSec Local API connection timed out"
-        );
+        assert_eq!(timed_out.message, "CrowdSec Local API connection timed out");
     }
 
     #[test]
@@ -2010,7 +2017,10 @@ mod tests {
             assert!(listener_backup_exists_at(&backup));
             assert!(write_listener_backup_at(&backup, "should not overwrite").is_err());
             restore_listener_backup_at(&configuration, &backup).unwrap();
-            assert_eq!(std::fs::read_to_string(&configuration).unwrap(), "api: original\n");
+            assert_eq!(
+                std::fs::read_to_string(&configuration).unwrap(),
+                "api: original\n"
+            );
             remove_listener_backup_at(&backup).unwrap();
             remove_listener_backup_at(&backup).unwrap();
             assert!(write_listener_backup_at(&dir.path().join("missing/backup"), "data").is_err());
@@ -2033,14 +2043,30 @@ mod tests {
 
         #[test]
         fn machine_credentials_and_names_reject_invalid_values() {
-            for name in ["", "bad/name", "white space", "nonascii-é"] { assert!(validate_machine_name(name).is_err()); }
+            for name in ["", "bad/name", "white space", "nonascii-é"] {
+                assert!(validate_machine_name(name).is_err());
+            }
             assert!(validate_machine_name(&"a".repeat(129)).is_err());
             assert!(validate_machine_name("node-1.example_ok").is_ok());
-            for password in ["", "line\nbreak", "tab\tvalue"] { assert!(validate_machine_password(password).is_err()); }
+            for password in ["", "line\nbreak", "tab\tvalue"] {
+                assert!(validate_machine_password(password).is_err());
+            }
             assert!(validate_machine_password(&"x".repeat(257)).is_err());
-            assert!(machine_credentials_from_contents("node", "login: other\npassword: abc\nurl: http://192.0.2.1:8080\n").is_err());
-            assert!(machine_credentials_from_contents("node", "login: node\npassword: ''\nurl: http://192.0.2.1:8080\n").is_err());
-            assert!(machine_credentials_from_contents("node", "login: node\npassword: abc\nurl: invalid\n").is_err());
+            assert!(machine_credentials_from_contents(
+                "node",
+                "login: other\npassword: abc\nurl: http://192.0.2.1:8080\n"
+            )
+            .is_err());
+            assert!(machine_credentials_from_contents(
+                "node",
+                "login: node\npassword: ''\nurl: http://192.0.2.1:8080\n"
+            )
+            .is_err());
+            assert!(machine_credentials_from_contents(
+                "node",
+                "login: node\npassword: abc\nurl: invalid\n"
+            )
+            .is_err());
             assert!(machine_credentials_from_contents("node", "login: node\n").is_err());
         }
 
@@ -2051,7 +2077,10 @@ mod tests {
                 {"machine_id":"a-node", "is_validated":true, "os":42},
                 {"name":"bad/name"}, null, {"name":"m-node"}
             ]));
-            assert_eq!(machines.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), vec!["a-node", "m-node", "z-node"]);
+            assert_eq!(
+                machines.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+                vec!["a-node", "m-node", "z-node"]
+            );
             assert!(matches!(machines[0].state, CrowdSecMachineState::Validated));
             assert!(matches!(machines[1].state, CrowdSecMachineState::Unknown));
             assert!(matches!(machines[2].state, CrowdSecMachineState::Pending));
@@ -2064,14 +2093,25 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("credentials.yaml");
             std::fs::write(&path, "temporary").unwrap();
-            assert_eq!(finish_machine_replication_command(Ok(7), &path).await.unwrap(), 7);
+            assert_eq!(
+                finish_machine_replication_command(Ok(7), &path)
+                    .await
+                    .unwrap(),
+                7
+            );
             assert!(!path.exists());
             std::fs::write(&path, "temporary").unwrap();
             let error = FwcError::crowdsec(COMMAND_FAILED, "command failed");
-            assert!(finish_machine_replication_command::<()>(Err(error), &path).await.is_err());
+            assert!(finish_machine_replication_command::<()>(Err(error), &path)
+                .await
+                .is_err());
             assert!(!path.exists());
-            remove_temporary_replication_credentials_file(&path).await.unwrap();
-            assert!(remove_temporary_replication_credentials_file(dir.path()).await.is_err());
+            remove_temporary_replication_credentials_file(&path)
+                .await
+                .unwrap();
+            assert!(remove_temporary_replication_credentials_file(dir.path())
+                .await
+                .is_err());
         }
     }
 }

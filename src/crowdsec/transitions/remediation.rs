@@ -163,7 +163,9 @@ pub async fn prepare(
     if !request.expected.local_remediation && Path::new(bouncers::BOUNCER_CONFIG_PATH).exists() {
         return Err(conflict());
     }
-    tokio::fs::create_dir_all(directory(data)).await.map_err(|_| failed())?;
+    tokio::fs::create_dir_all(directory(data))
+        .await
+        .map_err(|_| failed())?;
     tokio::fs::set_permissions(directory(data), std::fs::Permissions::from_mode(0o700))
         .await
         .map_err(|_| failed())?;
@@ -228,12 +230,19 @@ pub async fn activate(
             Some(progress),
         )
         .await
-        .map(|response| Some(response.integration.state != bouncers::CrowdSecBouncerIntegrationState::PendingFirewallPolicy))
+        .map(|response| {
+            Some(
+                response.integration.state
+                    != bouncers::CrowdSecBouncerIntegrationState::PendingFirewallPolicy,
+            )
+        })
     } else {
         if request.bouncer_api_key.is_some() {
             return Err(conflict());
         }
-        bouncers::disable_local_remediation_with_progress(Some(progress)).await.map(|_| None)
+        bouncers::disable_local_remediation_with_progress(Some(progress))
+            .await
+            .map(|_| None)
     };
     if result.is_err() {
         state.phase = if state.target.local_remediation {

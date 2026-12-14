@@ -32,15 +32,14 @@ use crate::{
         models::{
             CrowdSecAlertsQuery, CrowdSecBouncerInstallRequest, CrowdSecBouncerRegisterRequest,
             CrowdSecBouncerReplicationRequest, CrowdSecBouncerUninstallRequest,
-            CrowdSecCentralLapiConfigureRequest, CrowdSecCollectionInstallRequest,
+            CrowdSecCentralLapiConfigureRequest,
             CrowdSecCollectionAcquisitionParserSelectionRequest,
             CrowdSecCollectionAcquisitionQuery, CrowdSecCollectionAcquisitionUpdateRequest,
-            CrowdSecCollectionRemoveRequest, CrowdSecCollectionUpdateRequest,
-            CrowdSecCollectionsQuery,
+            CrowdSecCollectionInstallRequest, CrowdSecCollectionRemoveRequest,
+            CrowdSecCollectionUpdateRequest, CrowdSecCollectionsQuery,
             CrowdSecConsoleEnrollRequest, CrowdSecDecisionsFlushRequest, CrowdSecDecisionsQuery,
-            CrowdSecInstallMode, CrowdSecInstallRequest,
-            CrowdSecLapiConnectivityCheckRequest, CrowdSecLapiReplicationReadinessResponse,
-            CrowdSecMachineReplicationRequest,
+            CrowdSecInstallMode, CrowdSecInstallRequest, CrowdSecLapiConnectivityCheckRequest,
+            CrowdSecLapiReplicationReadinessResponse, CrowdSecMachineReplicationRequest,
             CrowdSecRemoteMachineActivationRequest, CrowdSecRemoteMachineReauthenticationRequest,
             CrowdSecRemoteMachineResumeRequest, CrowdSecUninstallRequest,
         },
@@ -60,7 +59,8 @@ use crate::{
 async fn enable_restart_crowdsec_bouncer(cfg: web::Data<Arc<Config>>) -> Result<HttpResponse> {
     let _guard = cfg.mutex.crowdsec.lock().await;
     bouncers::enable_and_restart_after_policy().await?;
-    Ok(HttpResponse::Ok().json(serde_json::json!({"message": "CrowdSec Firewall Bouncer enabled and restarted"})))
+    Ok(HttpResponse::Ok()
+        .json(serde_json::json!({"message": "CrowdSec Firewall Bouncer enabled and restarted"})))
 }
 
 #[get("/crowdsec/bouncer/statistics")]
@@ -305,8 +305,11 @@ async fn recover_crowdsec_transition(
                 .await?;
         }
         crate::crowdsec::transitions::TransitionKind::Remediation => {
-            crate::crowdsec::transitions::remediation::recover(&cfg.data_dir, request.transition_id)
-                .await?;
+            crate::crowdsec::transitions::remediation::recover(
+                &cfg.data_dir,
+                request.transition_id,
+            )
+            .await?;
         }
         crate::crowdsec::transitions::TransitionKind::Lapi => {
             crate::crowdsec::transitions::local_lapi::recover(&cfg.data_dir, request.transition_id)
@@ -360,9 +363,11 @@ async fn finalize_crowdsec_transition(
             let transition =
                 crate::crowdsec::transitions::remote::load(&cfg.data_dir, request.transition_id)
                     .await?;
-            let response =
-                crate::crowdsec::transitions::remote::finalize(&cfg.data_dir, request.transition_id)
-                    .await?;
+            let response = crate::crowdsec::transitions::remote::finalize(
+                &cfg.data_dir,
+                request.transition_id,
+            )
+            .await?;
             synchronize_crowdsec_bouncer_statistics_configuration(
                 &cfg,
                 &store,
@@ -391,9 +396,11 @@ async fn finalize_crowdsec_transition(
             Ok(HttpResponse::Ok().json(response))
         }
         crate::crowdsec::transitions::TransitionKind::Lapi => {
-            let transition =
-                crate::crowdsec::transitions::local_lapi::load(&cfg.data_dir, request.transition_id)
-                    .await?;
+            let transition = crate::crowdsec::transitions::local_lapi::load(
+                &cfg.data_dir,
+                request.transition_id,
+            )
+            .await?;
             let response = crate::crowdsec::transitions::local_lapi::finalize(
                 &cfg.data_dir,
                 request.transition_id,
@@ -755,9 +762,7 @@ async fn crowdsec_lapi_machines(cfg: web::Data<Arc<Config>>) -> Result<HttpRespo
 async fn check_crowdsec_lapi_connectivity(
     request: web::Json<CrowdSecLapiConnectivityCheckRequest>,
 ) -> Result<HttpResponse> {
-    Ok(HttpResponse::Ok().json(
-        lapi::check_remote_lapi_connectivity(&request.lapi_url).await,
-    ))
+    Ok(HttpResponse::Ok().json(lapi::check_remote_lapi_connectivity(&request.lapi_url).await))
 }
 
 #[post("/crowdsec/machines/{name}/credentials/export")]
@@ -1033,7 +1038,10 @@ async fn install_crowdsec(
                         // A pending nftables Bouncer is already configured even if it is
                         // stopped until the policy creates its sets.
                         let bouncer_statistics_available = response.local_remediation;
-                        (HttpResponse::Ok().json(response), bouncer_statistics_available)
+                        (
+                            HttpResponse::Ok().json(response),
+                            bouncer_statistics_available,
+                        )
                     }
                     Err(error) => {
                         emit_progress_error(&progress, "CrowdSec machine installation failed");
@@ -1246,9 +1254,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(request.backend, CrowdSecFirewallBackend::Nftables);
-        assert_eq!(request.managed_bouncer_name.as_deref(), Some("test-bouncer"));
+        assert_eq!(
+            request.managed_bouncer_name.as_deref(),
+            Some("test-bouncer")
+        );
         assert!(request.ws_id.is_none());
-        assert_eq!(bouncer_install_request(b" \n\t").unwrap().backend, CrowdSecFirewallBackend::Iptables);
+        assert_eq!(
+            bouncer_install_request(b" \n\t").unwrap().backend,
+            CrowdSecFirewallBackend::Iptables
+        );
         assert!(bouncer_install_request(br#"{"backend":"unknown"}"#).is_err());
         assert!(bouncer_install_request(br#"{"unexpected":true}"#).is_err());
     }
@@ -1259,14 +1273,18 @@ mod tests {
             assert!(super::required_machine_install_value(&None, field).is_err());
             assert!(super::required_machine_install_value(&Some(String::new()), field).is_err());
             let value = Some("example".to_owned());
-            assert_eq!(super::required_machine_install_value(&value, field).unwrap(), "example");
+            assert_eq!(
+                super::required_machine_install_value(&value, field).unwrap(),
+                "example"
+            );
         }
     }
 
     #[actix_web::test]
     async fn destructive_actions_require_confirmation_before_any_system_operation() {
         let config = Arc::new(crate::config::Config::policy_test_config(vec![]));
-        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let store =
+            crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
         let app = awtest::init_service(
             App::new()
                 .app_data(web::Data::new(config))
@@ -1309,7 +1327,8 @@ mod tests {
     #[actix_web::test]
     async fn install_rejects_unknown_websocket_before_any_system_operation() {
         let config = Arc::new(crate::config::Config::policy_test_config(vec![]));
-        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let store =
+            crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
         let app = awtest::init_service(
             App::new()
                 .app_data(web::Data::new(config))
@@ -1330,7 +1349,8 @@ mod tests {
     #[actix_web::test]
     async fn malformed_requests_are_rejected_before_system_operations() {
         let config = Arc::new(crate::config::Config::policy_test_config(vec![]));
-        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let store =
+            crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
         let app = awtest::init_service(
             App::new()
                 .app_data(web::Data::new(config))
@@ -1348,7 +1368,10 @@ mod tests {
             ("/crowdsec/uninstall", json!({})),
             ("/crowdsec/decisions/flush", json!({ "confirm": "yes" })),
         ] {
-            let request = awtest::TestRequest::post().uri(path).set_json(body).to_request();
+            let request = awtest::TestRequest::post()
+                .uri(path)
+                .set_json(body)
+                .to_request();
             let response = awtest::call_service(&app, request).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
         }
@@ -1365,7 +1388,8 @@ mod tests {
 
     #[actix_web::test]
     async fn invalid_lapi_url_is_reported_without_connecting() {
-        let app = awtest::init_service(App::new().service(super::check_crowdsec_lapi_connectivity)).await;
+        let app =
+            awtest::init_service(App::new().service(super::check_crowdsec_lapi_connectivity)).await;
         let request = awtest::TestRequest::post()
             .uri("/crowdsec/lapi/connectivity")
             .set_json(json!({ "lapi_url": "not a url" }))
@@ -1381,7 +1405,8 @@ mod tests {
     #[actix_web::test]
     async fn transition_actions_reject_missing_confirmation_or_identifier() {
         let config = Arc::new(crate::config::Config::policy_test_config(vec![]));
-        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let store =
+            crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
         let app = awtest::init_service(
             App::new()
                 .app_data(web::Data::new(config))
@@ -1394,15 +1419,34 @@ mod tests {
 
         let id = uuid::Uuid::nil();
         for (path, body, message) in [
-            ("/crowdsec/transitions/activate", json!({ "transition_id": id }), "A transition identifier is required"),
-            ("/crowdsec/transitions/recover", json!({ "transition_id": id, "confirm": false }), "Explicit confirmation is required"),
-            ("/crowdsec/transitions/finalize", json!({ "transition_id": id, "confirm": false }), "Explicit confirmation is required"),
+            (
+                "/crowdsec/transitions/activate",
+                json!({ "transition_id": id }),
+                "A transition identifier is required",
+            ),
+            (
+                "/crowdsec/transitions/recover",
+                json!({ "transition_id": id, "confirm": false }),
+                "Explicit confirmation is required",
+            ),
+            (
+                "/crowdsec/transitions/finalize",
+                json!({ "transition_id": id, "confirm": false }),
+                "Explicit confirmation is required",
+            ),
         ] {
-            let request = awtest::TestRequest::post().uri(path).set_json(body).to_request();
+            let request = awtest::TestRequest::post()
+                .uri(path)
+                .set_json(body)
+                .to_request();
             let response = awtest::call_service(&app, request).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
             let body: serde_json::Value = awtest::read_body_json(response).await;
-            assert_eq!(body["code"], crate::crowdsec::errors::TRANSITION_INVALID, "{path}");
+            assert_eq!(
+                body["code"],
+                crate::crowdsec::errors::TRANSITION_INVALID,
+                "{path}"
+            );
             assert_eq!(body["message"], message, "{path}");
         }
     }
@@ -1418,7 +1462,9 @@ mod tests {
         .await;
         let request = awtest::TestRequest::post()
             .uri("/crowdsec/transitions/activate")
-            .set_json(json!({ "transition_id": uuid::Uuid::new_v4(), "ws_id": uuid::Uuid::new_v4() }))
+            .set_json(
+                json!({ "transition_id": uuid::Uuid::new_v4(), "ws_id": uuid::Uuid::new_v4() }),
+            )
             .to_request();
         let response = awtest::call_service(&app, request).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1431,7 +1477,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::policy_test_config(vec![]);
         config.data_dir = directory.path().to_str().unwrap().to_owned();
-        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let store =
+            crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
         let app = awtest::init_service(
             App::new()
                 .app_data(web::Data::new(Arc::new(config)))
@@ -1449,27 +1496,45 @@ mod tests {
         let response = awtest::call_service(&app, request).await;
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
         let body: serde_json::Value = awtest::read_body_json(response).await;
-        assert_eq!(body["code"], crate::crowdsec::errors::TRANSITION_UNSUPPORTED);
+        assert_eq!(
+            body["code"],
+            crate::crowdsec::errors::TRANSITION_UNSUPPORTED
+        );
 
-        for path in ["/crowdsec/transitions/activate", "/crowdsec/transitions/recover", "/crowdsec/transitions/finalize"] {
+        for path in [
+            "/crowdsec/transitions/activate",
+            "/crowdsec/transitions/recover",
+            "/crowdsec/transitions/finalize",
+        ] {
             let body = if path.ends_with("activate") {
                 json!({ "transition_id": id })
             } else {
                 json!({ "transition_id": id, "confirm": true })
             };
-            let request = awtest::TestRequest::post().uri(path).set_json(body).to_request();
+            let request = awtest::TestRequest::post()
+                .uri(path)
+                .set_json(body)
+                .to_request();
             let response = awtest::call_service(&app, request).await;
             assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{path}");
             let body: serde_json::Value = awtest::read_body_json(response).await;
-            assert_eq!(body["code"], crate::crowdsec::errors::TRANSITION_UNSUPPORTED, "{path}");
-            assert_eq!(body["message"], "CrowdSec transition is not found", "{path}");
+            assert_eq!(
+                body["code"],
+                crate::crowdsec::errors::TRANSITION_UNSUPPORTED,
+                "{path}"
+            );
+            assert_eq!(
+                body["message"], "CrowdSec transition is not found",
+                "{path}"
+            );
         }
     }
 
     #[actix_web::test]
     async fn invalid_statistics_sampling_is_rejected_before_checking_services() {
         let config = Arc::new(crate::config::Config::policy_test_config(vec![]));
-        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let store =
+            crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
         let app = awtest::init_service(
             App::new()
                 .app_data(web::Data::new(config))
@@ -1490,27 +1555,40 @@ mod tests {
     #[actix_web::test]
     async fn statistics_routes_return_unavailable_without_configuration() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let store =
+            crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
         let collector = crate::workers::crowdsec_firewall_bouncer_statistics::CrowdSecFirewallBouncerStatisticsCollector::new(
             directory.path().to_str().unwrap(), store,
         );
         let app = awtest::init_service(
             App::new()
-                .app_data(web::Data::new(Arc::new(crate::config::Config::policy_test_config(vec![]))))
+                .app_data(web::Data::new(Arc::new(
+                    crate::config::Config::policy_test_config(vec![]),
+                )))
                 .app_data(web::Data::new(collector))
                 .service(super::crowdsec_bouncer_statistics)
                 .service(super::take_crowdsec_bouncer_statistics_samples),
         )
         .await;
 
-        let response = awtest::call_service(&app, awtest::TestRequest::get()
-            .uri("/crowdsec/bouncer/statistics").to_request()).await;
+        let response = awtest::call_service(
+            &app,
+            awtest::TestRequest::get()
+                .uri("/crowdsec/bouncer/statistics")
+                .to_request(),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         let body: serde_json::Value = awtest::read_body_json(response).await;
         assert_eq!(body, json!({ "state": "unavailable", "samples": [] }));
 
-        let response = awtest::call_service(&app, awtest::TestRequest::put()
-            .uri("/crowdsec/bouncer/statistics/samples").to_request()).await;
+        let response = awtest::call_service(
+            &app,
+            awtest::TestRequest::put()
+                .uri("/crowdsec/bouncer/statistics/samples")
+                .to_request(),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         let body: serde_json::Value = awtest::read_body_json(response).await;
         assert_eq!(body, json!({ "state": "unavailable", "samples": [] }));
@@ -1533,38 +1611,64 @@ mod tests {
         };
         store.replace(configuration.clone()).unwrap();
         for generation in [1, 2] {
-            append_cached_sample(data_dir, CrowdSecFirewallBouncerStatisticsSample {
-                collected_at: "2026-01-01T00:00:00Z".to_owned(),
-                policy_generation: generation,
-                ipv4_input: CrowdSecFirewallBouncerCounter::default(),
-                ipv4_forward: CrowdSecFirewallBouncerCounter::default(),
-                ipv6_input: CrowdSecFirewallBouncerCounter::default(),
-                ipv6_forward: CrowdSecFirewallBouncerCounter::default(),
-                addresses: vec![],
-            }, configuration.cache_max_size).unwrap();
+            append_cached_sample(
+                data_dir,
+                CrowdSecFirewallBouncerStatisticsSample {
+                    collected_at: "2026-01-01T00:00:00Z".to_owned(),
+                    policy_generation: generation,
+                    ipv4_input: CrowdSecFirewallBouncerCounter::default(),
+                    ipv4_forward: CrowdSecFirewallBouncerCounter::default(),
+                    ipv6_input: CrowdSecFirewallBouncerCounter::default(),
+                    ipv6_forward: CrowdSecFirewallBouncerCounter::default(),
+                    addresses: vec![],
+                },
+                configuration.cache_max_size,
+            )
+            .unwrap();
         }
         let collector = crate::workers::crowdsec_firewall_bouncer_statistics::CrowdSecFirewallBouncerStatisticsCollector::new(data_dir, store);
         let app = awtest::init_service(
             App::new()
-                .app_data(web::Data::new(Arc::new(crate::config::Config::policy_test_config(vec![]))))
+                .app_data(web::Data::new(Arc::new(
+                    crate::config::Config::policy_test_config(vec![]),
+                )))
                 .app_data(web::Data::new(collector))
                 .service(super::crowdsec_bouncer_statistics)
                 .service(super::take_crowdsec_bouncer_statistics_samples),
-        ).await;
+        )
+        .await;
 
-        let response = awtest::call_service(&app, awtest::TestRequest::get().uri("/crowdsec/bouncer/statistics").to_request()).await;
+        let response = awtest::call_service(
+            &app,
+            awtest::TestRequest::get()
+                .uri("/crowdsec/bouncer/statistics")
+                .to_request(),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         let body: serde_json::Value = awtest::read_body_json(response).await;
         assert_eq!(body["samples"].as_array().unwrap().len(), 2);
 
         for generation in [1, 2] {
-            let response = awtest::call_service(&app, awtest::TestRequest::put().uri("/crowdsec/bouncer/statistics/samples").to_request()).await;
+            let response = awtest::call_service(
+                &app,
+                awtest::TestRequest::put()
+                    .uri("/crowdsec/bouncer/statistics/samples")
+                    .to_request(),
+            )
+            .await;
             assert_eq!(response.status(), StatusCode::OK);
             let body: serde_json::Value = awtest::read_body_json(response).await;
             assert_eq!(body["samples"].as_array().unwrap().len(), 1);
             assert_eq!(body["samples"][0]["policy_generation"], generation);
         }
-        let response = awtest::call_service(&app, awtest::TestRequest::get().uri("/crowdsec/bouncer/statistics").to_request()).await;
+        let response = awtest::call_service(
+            &app,
+            awtest::TestRequest::get()
+                .uri("/crowdsec/bouncer/statistics")
+                .to_request(),
+        )
+        .await;
         let body: serde_json::Value = awtest::read_body_json(response).await;
         assert_eq!(body["samples"], json!([]));
     }
@@ -1579,12 +1683,17 @@ mod tests {
         let mut config = crate::config::Config::policy_test_config(vec![]);
         config.data_dir = directory.path().to_str().unwrap().to_owned();
         let app = awtest::init_service(
-            App::new().app_data(web::Data::new(Arc::new(config))).service(super::crowdsec_transition),
-        ).await;
+            App::new()
+                .app_data(web::Data::new(Arc::new(config)))
+                .service(super::crowdsec_transition),
+        )
+        .await;
 
         for state in ["{", "{}", r#"{"kind":"unknown"}"#] {
             std::fs::write(&state_path, state).unwrap();
-            let request = awtest::TestRequest::get().uri(&format!("/crowdsec/transitions/{id}")).to_request();
+            let request = awtest::TestRequest::get()
+                .uri(&format!("/crowdsec/transitions/{id}"))
+                .to_request();
             let response = awtest::call_service(&app, request).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             let body: serde_json::Value = awtest::read_body_json(response).await;

@@ -34,7 +34,7 @@ pub mod models;
 pub mod packages;
 pub mod progress;
 pub mod secrets;
-pub mod status;
 pub mod statistics;
+pub mod status;
 pub mod transitions;
 pub mod uninstall;

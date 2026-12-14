@@ -74,7 +74,10 @@ mod tests {
             assert!(request.validate().is_ok(), "{}", service);
         }
 
-        for service in ["crowdsec-firewall-bouncer-extra", "crowdsec-firewall-bouncer;id"] {
+        for service in [
+            "crowdsec-firewall-bouncer-extra",
+            "crowdsec-firewall-bouncer;id",
+        ] {
             let request = Systemctl {
                 command: "restart".to_string(),
                 service: service.to_string(),
