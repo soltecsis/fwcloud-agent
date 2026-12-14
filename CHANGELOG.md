@@ -17,8 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stream identified policy installation and recovery phases, including backup and recovery progress and final output without a trailing newline, so the API can synchronize progress and completion.
 - Remove expired policy script backups through a dedicated cleanup endpoint while preserving installed scripts.
 - Upload a policy script temporarily without installing it, compare it with an installed script, and remove it after comparison.
-- Add a SonarQube quality gate that uses Clippy diagnostics and LLVM coverage from nextest.
-- Scan Git history for secrets with Gitleaks and scan Cargo dependencies with Trivy, which also generates a CycloneDX SBOM.
+- SonarQube quality gate based on Clippy diagnostics and LLVM coverage from nextest.
+- Gitleaks scans Git history for secrets.
+- Trivy scans Cargo dependencies for vulnerabilities and generates a CycloneDX software bill of materials (SBOM).
 
 ## Changed
 
