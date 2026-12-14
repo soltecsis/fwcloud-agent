@@ -4,7 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+
+## [3.0.0] - 2026-12-14
 
 ## Added
 - CrowdSec plugin for installing, removing, and maintaining the engine and FWCloud Firewall Bouncer on IPTables and NFTables firewalls.
@@ -22,14 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Trivy scans Cargo dependencies for vulnerabilities and generates a CycloneDX software bill of materials (SBOM).
 
 ## Changed
-
 - Pin the Rust toolchain and the coverage tools used by the SonarQube workflow.
 
 ## Changed
 - Updated Rust packages to the latest version.
 
 ## Fixed
-
 - Accept dots in OpenVPN and WireGuard systemd service instance names.
 - Report the correct package name when a plugin dependency is already installed.
 - Remove the unused Actix cookie feature and update the URL dependency to address security advisories.
