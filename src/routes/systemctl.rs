@@ -19,7 +19,7 @@
     You should have received a copy of the GNU General Public License
     along with FWCloud.  If not, see <https://www.gnu.org/licenses/>.
 */
-use crate::utils::cmd::run_cmd;
+
 use actix_web::{post, web, HttpResponse};
 use serde::{Deserialize, Serialize};
 use validator::Validate;
@@ -47,11 +47,70 @@ pub struct Systemctl {
     https://localhost:33033/api/v1/systemctl
 */
 #[post("/systemctl")]
-async fn systemctl(systemctl: web::Json<Systemctl>) -> Result<HttpResponse> {
+async fn systemctl(
+    systemctl: web::Json<Systemctl>,
+    cfg: web::Data<std::sync::Arc<crate::config::Config>>,
+) -> Result<HttpResponse> {
     systemctl.validate()?; // Validate input.
 
-    run_cmd(
+    cfg.command_executor.run(
         "systemctl",
         &[systemctl.command.as_ref(), systemctl.service.as_ref()],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Systemctl;
+    use validator::Validate;
+
+    #[test]
+    fn validates_crowdsec_firewall_bouncer_service() {
+        for service in ["crowdsec", "crowdsec-firewall-bouncer"] {
+            let request = Systemctl {
+                command: "restart".to_string(),
+                service: service.to_string(),
+            };
+            assert!(request.validate().is_ok(), "{}", service);
+        }
+
+        for service in [
+            "crowdsec-firewall-bouncer-extra",
+            "crowdsec-firewall-bouncer;id",
+        ] {
+            let request = Systemctl {
+                command: "restart".to_string(),
+                service: service.to_string(),
+            };
+            assert!(request.validate().is_err(), "{}", service);
+        }
+    }
+
+    #[test]
+    fn validates_openvpn_service_names() {
+        for service in [
+            "openvpn@firewall1",
+            "openvpn-server@firewall1",
+            "openvpn@firewall.example.com-01",
+            "openvpn-server@firewall.example.com-01",
+        ] {
+            let request = Systemctl {
+                command: "status".to_string(),
+                service: service.to_string(),
+            };
+            assert!(request.validate().is_ok(), "{}", service);
+        }
+
+        for service in [
+            "openvpn-server",
+            "openvpn@firewall;id",
+            "openvpn-server@firewall$(id)",
+        ] {
+            let request = Systemctl {
+                command: "status".to_string(),
+                service: service.to_string(),
+            };
+            assert!(request.validate().is_err(), "{}", service);
+        }
+    }
 }

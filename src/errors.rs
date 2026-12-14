@@ -1,5 +1,5 @@
 /*
-    Copyright 2023 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
+    Copyright 2026 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
     https://soltecsis.com
     info@soltecsis.com
 
@@ -22,11 +22,7 @@
 
 //use std::fmt::{self, Debug};
 
-use actix_web::{
-    body::BoxBody,
-    http::{header, StatusCode},
-    HttpResponse, ResponseError,
-};
+use actix_web::{http::StatusCode, HttpResponse, ResponseError};
 use log::error;
 use thiserror::Error;
 
@@ -91,6 +87,21 @@ pub enum FwcError {
     #[error("{0}")]
     BadRequest(String),
 
+    #[error("{message}")]
+    CrowdSec {
+        code: &'static str,
+        message: &'static str,
+    },
+
+    #[error("{message}")]
+    CrowdSecCommandFailed { message: String },
+
+    #[error("CrowdSec acquisition path '{path}' is already declared in '{conflicting_file_path}'")]
+    CrowdSecCollectionAcquisitionPathConflict {
+        path: String,
+        conflicting_file_path: String,
+    },
+
     #[error(transparent)]
     Validation(#[from] validator::ValidationErrors),
 
@@ -110,7 +121,48 @@ pub enum FwcError {
 impl ResponseError for FwcError {
     fn status_code(&self) -> StatusCode {
         match self {
-            FwcError::NotAllowedParameter
+            FwcError::CrowdSecCollectionAcquisitionPathConflict { .. } => StatusCode::CONFLICT,
+            FwcError::CrowdSec { code, .. }
+                if *code == crate::crowdsec::errors::TRANSITION_UNSUPPORTED =>
+            {
+                StatusCode::NOT_IMPLEMENTED
+            }
+            FwcError::CrowdSec { code, .. }
+                if *code == crate::crowdsec::errors::UNINSTALL_CONFIRMATION_REQUIRED =>
+            {
+                StatusCode::BAD_REQUEST
+            }
+            FwcError::CrowdSec { code, .. }
+                if matches!(
+                    *code,
+                    crate::crowdsec::errors::INVALID_COMMAND
+                        | crate::crowdsec::errors::TRANSITION_INVALID
+                        | crate::crowdsec::errors::COLLECTION_INVALID
+                        | crate::crowdsec::errors::CONSOLE_INVALID_ENROLLMENT
+                        | crate::crowdsec::errors::LAPI_INVALID
+                        | crate::crowdsec::errors::MACHINE_INVALID
+                ) =>
+            {
+                StatusCode::BAD_REQUEST
+            }
+            FwcError::CrowdSec { code, .. }
+                if matches!(
+                    *code,
+                    crate::crowdsec::errors::COLLECTION_TAINTED
+                        | crate::crowdsec::errors::TRANSITION_CONFLICT
+                        | crate::crowdsec::errors::TRANSITION_RECOVERY_REQUIRED
+                        | crate::crowdsec::errors::COLLECTION_CONFLICT
+                        | crate::crowdsec::errors::MACHINE_CONFLICT
+                        | crate::crowdsec::errors::MACHINE_PROTECTED
+                        | crate::crowdsec::errors::MACHINE_REAUTHENTICATION_REQUIRED
+                ) =>
+            {
+                StatusCode::CONFLICT
+            }
+            FwcError::WebSocketIdBad
+            | FwcError::DirNotFound
+            | FwcError::OnlyOneFileExpected
+            | FwcError::NotAllowedParameter
             | FwcError::BadRequest(_)
             | FwcError::AtLeastOneFile
             | FwcError::Validation(_)
@@ -123,18 +175,114 @@ impl ResponseError for FwcError {
             FwcError::ApiKeyNotValid | FwcError::ApiKeyNotFound | &FwcError::NotAllowedIP => {
                 StatusCode::FORBIDDEN
             }
+            FwcError::WebSocketIdNotFound => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
     fn error_response(&self) -> HttpResponse {
-        let mut resp = HttpResponse::new(self.status_code());
-        resp.headers_mut().insert(
-            header::CONTENT_TYPE,
-            header::HeaderValue::from_static("application/json"),
-        );
-
         error!("{}", self);
-        resp.set_body(BoxBody::new(format!("{{\"message\":\"{self}\"}}")))
+        let body = match self {
+            FwcError::CrowdSecCollectionAcquisitionPathConflict {
+                path,
+                conflicting_file_path,
+            } => serde_json::json!({
+                "code": crate::crowdsec::errors::COLLECTION_ACQUISITION_PATH_CONFLICT,
+                "message": "CrowdSec acquisition path is already declared in another acquisition file",
+                "path": path,
+                "conflicting_file_path": conflicting_file_path,
+            }),
+            FwcError::CrowdSec { code, message } => {
+                serde_json::json!({ "code": code, "message": message })
+            }
+            FwcError::CrowdSecCommandFailed { message } => serde_json::json!({
+                "code": crate::crowdsec::errors::COMMAND_FAILED,
+                "message": message,
+            }),
+            _ => serde_json::json!({ "message": self.to_string() }),
+        };
+        HttpResponse::build(self.status_code()).json(body)
+    }
+}
+
+impl FwcError {
+    pub fn crowdsec(code: &'static str, message: &'static str) -> Self {
+        Self::CrowdSec { code, message }
+    }
+
+    pub fn crowdsec_command_failed(message: impl Into<String>) -> Self {
+        Self::CrowdSecCommandFailed {
+            message: message.into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FwcError;
+    use crate::crowdsec::errors;
+    use actix_web::{body::to_bytes, http::StatusCode, ResponseError};
+    use serde_json::json;
+
+    #[actix_web::test]
+    async fn crowdsec_errors_preserve_status_and_json_contract() {
+        for (code, expected_status) in [
+            (errors::TRANSITION_UNSUPPORTED, StatusCode::NOT_IMPLEMENTED),
+            (
+                errors::UNINSTALL_CONFIRMATION_REQUIRED,
+                StatusCode::BAD_REQUEST,
+            ),
+            (errors::INVALID_COMMAND, StatusCode::BAD_REQUEST),
+            (errors::MACHINE_PROTECTED, StatusCode::CONFLICT),
+            (errors::COMMAND_FAILED, StatusCode::INTERNAL_SERVER_ERROR),
+        ] {
+            let error = FwcError::crowdsec(code, "test error");
+            let response = error.error_response();
+            assert_eq!(response.status(), expected_status);
+            let bytes = to_bytes(response.into_body()).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body, json!({ "code": code, "message": "test error" }));
+        }
+    }
+
+    #[actix_web::test]
+    async fn acquisition_conflicts_include_paths_and_conflict_status() {
+        let error = FwcError::CrowdSecCollectionAcquisitionPathConflict {
+            path: "/var/log/example.log".to_string(),
+            conflicting_file_path: "/etc/crowdsec/acquis.d/example.yaml".to_string(),
+        };
+        let response = error.error_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let bytes = to_bytes(response.into_body()).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], errors::COLLECTION_ACQUISITION_PATH_CONFLICT);
+        assert_eq!(body["path"], "/var/log/example.log");
+        assert_eq!(
+            body["conflicting_file_path"],
+            "/etc/crowdsec/acquis.d/example.yaml"
+        );
+    }
+
+    #[actix_web::test]
+    async fn command_and_generic_errors_keep_their_response_shapes() {
+        let cases = [
+            (
+                FwcError::crowdsec_command_failed("safe diagnostic"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "code": errors::COMMAND_FAILED, "message": "safe diagnostic" }),
+            ),
+            (
+                FwcError::WebSocketIdNotFound,
+                StatusCode::NOT_FOUND,
+                json!({ "message": "WebSocket id not found" }),
+            ),
+        ];
+        for (error, expected_status, expected_body) in cases {
+            let response = error.error_response();
+            assert_eq!(response.status(), expected_status);
+            let bytes = to_bytes(response.into_body()).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body, expected_body);
+        }
     }
 }
