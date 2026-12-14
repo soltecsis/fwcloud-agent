@@ -1223,6 +1223,9 @@ fn emit_progress_error(progress: &CrowdSecProgress, message: &str) {
 mod tests {
     use super::bouncer_install_request;
     use crate::crowdsec::models::CrowdSecFirewallBackend;
+    use actix_web::{http::StatusCode, test as awtest, web, App};
+    use serde_json::json;
+    use std::sync::Arc;
 
     #[test]
     fn bouncer_install_request_defaults_to_iptables_when_empty() {
@@ -1234,5 +1237,63 @@ mod tests {
     #[test]
     fn bouncer_install_request_rejects_invalid_json() {
         assert!(bouncer_install_request(b"{").is_err());
+    }
+
+    #[actix_web::test]
+    async fn destructive_actions_require_confirmation_before_any_system_operation() {
+        let config = Arc::new(crate::config::Config::policy_test_config(vec![]));
+        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let app = awtest::init_service(
+            App::new()
+                .app_data(web::Data::new(config))
+                .app_data(web::Data::new(store))
+                .service(super::uninstall_crowdsec)
+                .service(super::flush_crowdsec_decisions),
+        )
+        .await;
+
+        // A negative confirmation is rejected before any system operation.
+        for (path, code, status) in [
+            (
+                "/crowdsec/uninstall",
+                crate::crowdsec::errors::UNINSTALL_CONFIRMATION_REQUIRED,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/crowdsec/decisions/flush",
+                crate::crowdsec::errors::DECISIONS_CONFIRMATION_REQUIRED,
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ] {
+            let request = awtest::TestRequest::post()
+                .uri(path)
+                .set_json(json!({ "confirm": false }))
+                .to_request();
+            let response = awtest::call_service(&app, request).await;
+            assert_eq!(response.status(), status);
+            let body: serde_json::Value = awtest::read_body_json(response).await;
+            assert_eq!(body["code"], code);
+        }
+    }
+
+    #[actix_web::test]
+    async fn install_rejects_unknown_websocket_before_any_system_operation() {
+        let config = Arc::new(crate::config::Config::policy_test_config(vec![]));
+        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let app = awtest::init_service(
+            App::new()
+                .app_data(web::Data::new(config))
+                .app_data(web::Data::new(store))
+                .service(super::install_crowdsec),
+        )
+        .await;
+        let request = awtest::TestRequest::post()
+            .uri("/crowdsec/install")
+            .set_json(json!({ "ws_id": uuid::Uuid::new_v4() }))
+            .to_request();
+        let response = awtest::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body: serde_json::Value = awtest::read_body_json(response).await;
+        assert_eq!(body["message"], "WebSocket id not found");
     }
 }

@@ -216,3 +216,67 @@ impl FwcError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::FwcError;
+    use crate::crowdsec::errors;
+    use actix_web::{body::to_bytes, http::StatusCode, ResponseError};
+    use serde_json::json;
+
+    #[actix_web::test]
+    async fn crowdsec_errors_preserve_status_and_json_contract() {
+        for (code, expected_status) in [
+            (errors::TRANSITION_UNSUPPORTED, StatusCode::NOT_IMPLEMENTED),
+            (errors::UNINSTALL_CONFIRMATION_REQUIRED, StatusCode::BAD_REQUEST),
+            (errors::INVALID_COMMAND, StatusCode::BAD_REQUEST),
+            (errors::MACHINE_PROTECTED, StatusCode::CONFLICT),
+            (errors::COMMAND_FAILED, StatusCode::INTERNAL_SERVER_ERROR),
+        ] {
+            let error = FwcError::crowdsec(code, "test error");
+            let response = error.error_response();
+            assert_eq!(response.status(), expected_status);
+            let bytes = to_bytes(response.into_body()).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body, json!({ "code": code, "message": "test error" }));
+        }
+    }
+
+    #[actix_web::test]
+    async fn acquisition_conflicts_include_paths_and_conflict_status() {
+        let error = FwcError::CrowdSecCollectionAcquisitionPathConflict {
+            path: "/var/log/example.log".to_string(),
+            conflicting_file_path: "/etc/crowdsec/acquis.d/example.yaml".to_string(),
+        };
+        let response = error.error_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let bytes = to_bytes(response.into_body()).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], errors::COLLECTION_ACQUISITION_PATH_CONFLICT);
+        assert_eq!(body["path"], "/var/log/example.log");
+        assert_eq!(body["conflicting_file_path"], "/etc/crowdsec/acquis.d/example.yaml");
+    }
+
+    #[actix_web::test]
+    async fn command_and_generic_errors_keep_their_response_shapes() {
+        let cases = [
+            (
+                FwcError::crowdsec_command_failed("safe diagnostic"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "code": errors::COMMAND_FAILED, "message": "safe diagnostic" }),
+            ),
+            (
+                FwcError::WebSocketIdNotFound,
+                StatusCode::NOT_FOUND,
+                json!({ "message": "WebSocket id not found" }),
+            ),
+        ];
+        for (error, expected_status, expected_body) in cases {
+            let response = error.error_response();
+            assert_eq!(response.status(), expected_status);
+            let bytes = to_bytes(response.into_body()).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body, expected_body);
+        }
+    }
+}
