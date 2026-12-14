@@ -1377,4 +1377,52 @@ mod tests {
         assert_eq!(body["error_code"], crate::crowdsec::errors::LAPI_INVALID);
         assert!(body.get("lapi_url").is_none());
     }
+
+    #[actix_web::test]
+    async fn transition_actions_reject_missing_confirmation_or_identifier() {
+        let config = Arc::new(crate::config::Config::policy_test_config(vec![]));
+        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let app = awtest::init_service(
+            App::new()
+                .app_data(web::Data::new(config))
+                .app_data(web::Data::new(store))
+                .service(super::activate_crowdsec_transition)
+                .service(super::recover_crowdsec_transition)
+                .service(super::finalize_crowdsec_transition),
+        )
+        .await;
+
+        let id = uuid::Uuid::nil();
+        for (path, body, message) in [
+            ("/crowdsec/transitions/activate", json!({ "transition_id": id }), "A transition identifier is required"),
+            ("/crowdsec/transitions/recover", json!({ "transition_id": id, "confirm": false }), "Explicit confirmation is required"),
+            ("/crowdsec/transitions/finalize", json!({ "transition_id": id, "confirm": false }), "Explicit confirmation is required"),
+        ] {
+            let request = awtest::TestRequest::post().uri(path).set_json(body).to_request();
+            let response = awtest::call_service(&app, request).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+            let body: serde_json::Value = awtest::read_body_json(response).await;
+            assert_eq!(body["code"], crate::crowdsec::errors::TRANSITION_INVALID, "{path}");
+            assert_eq!(body["message"], message, "{path}");
+        }
+    }
+
+    #[actix_web::test]
+    async fn transition_activation_rejects_unknown_websocket_before_loading_transition() {
+        let config = Arc::new(crate::config::Config::policy_test_config(vec![]));
+        let app = awtest::init_service(
+            App::new()
+                .app_data(web::Data::new(config))
+                .service(super::activate_crowdsec_transition),
+        )
+        .await;
+        let request = awtest::TestRequest::post()
+            .uri("/crowdsec/transitions/activate")
+            .set_json(json!({ "transition_id": uuid::Uuid::new_v4(), "ws_id": uuid::Uuid::new_v4() }))
+            .to_request();
+        let response = awtest::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body: serde_json::Value = awtest::read_body_json(response).await;
+        assert_eq!(body["message"], "WebSocket id not found");
+    }
 }
