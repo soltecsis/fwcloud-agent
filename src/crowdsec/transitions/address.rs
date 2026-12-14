@@ -327,8 +327,9 @@ pub async fn prepare(
     if changed {
         preflight(request, progress).await?;
     }
-    std::fs::create_dir_all(directory(data)).map_err(|_| failed())?;
-    std::fs::set_permissions(directory(data), std::fs::Permissions::from_mode(0o700))
+    tokio::fs::create_dir_all(directory(data)).await.map_err(|_| failed())?;
+    tokio::fs::set_permissions(directory(data), std::fs::Permissions::from_mode(0o700))
+        .await
         .map_err(|_| failed())?;
     let state = AddressTransition {
         kind: TransitionKind::Address,

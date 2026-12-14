@@ -154,7 +154,7 @@ impl CrowdSecFirewallBouncerStatisticsCollector {
 
                 loop {
                     collector.collect(&cfg).await;
-                    thread::sleep(Duration::from_secs(1));
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                 }
             })
         });
