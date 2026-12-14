@@ -1239,6 +1239,30 @@ mod tests {
         assert!(bouncer_install_request(b"{").is_err());
     }
 
+    #[test]
+    fn bouncer_install_request_accepts_explicit_backend_and_rejects_unknown_fields() {
+        let request = bouncer_install_request(
+            br#"{"backend":"nftables","managed_bouncer_name":"test-bouncer"}"#,
+        )
+        .unwrap();
+        assert_eq!(request.backend, CrowdSecFirewallBackend::Nftables);
+        assert_eq!(request.managed_bouncer_name.as_deref(), Some("test-bouncer"));
+        assert!(request.ws_id.is_none());
+        assert_eq!(bouncer_install_request(b" \n\t").unwrap().backend, CrowdSecFirewallBackend::Iptables);
+        assert!(bouncer_install_request(br#"{"backend":"unknown"}"#).is_err());
+        assert!(bouncer_install_request(br#"{"unexpected":true}"#).is_err());
+    }
+
+    #[test]
+    fn machine_install_requires_nonempty_name_and_lapi_url() {
+        for field in ["machine_name", "lapi_url", "other"] {
+            assert!(super::required_machine_install_value(&None, field).is_err());
+            assert!(super::required_machine_install_value(&Some(String::new()), field).is_err());
+            let value = Some("example".to_owned());
+            assert_eq!(super::required_machine_install_value(&value, field).unwrap(), "example");
+        }
+    }
+
     #[actix_web::test]
     async fn destructive_actions_require_confirmation_before_any_system_operation() {
         let config = Arc::new(crate::config::Config::policy_test_config(vec![]));
@@ -1248,6 +1272,7 @@ mod tests {
                 .app_data(web::Data::new(config))
                 .app_data(web::Data::new(store))
                 .service(super::uninstall_crowdsec)
+                .service(super::uninstall_crowdsec_bouncer)
                 .service(super::flush_crowdsec_decisions),
         )
         .await;
@@ -1256,6 +1281,11 @@ mod tests {
         for (path, code, status) in [
             (
                 "/crowdsec/uninstall",
+                crate::crowdsec::errors::UNINSTALL_CONFIRMATION_REQUIRED,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/crowdsec/bouncer/uninstall",
                 crate::crowdsec::errors::UNINSTALL_CONFIRMATION_REQUIRED,
                 StatusCode::BAD_REQUEST,
             ),
