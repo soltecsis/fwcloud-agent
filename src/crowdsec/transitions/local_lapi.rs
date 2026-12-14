@@ -162,7 +162,9 @@ pub async fn prepare(
     if let Some(name) = request.managed_bouncer_name.as_deref() {
         bouncers::set_managed_bouncer_name(name).await?;
     }
-    tokio::fs::create_dir_all(directory(data)).await.map_err(|_| failed())?;
+    tokio::fs::create_dir_all(directory(data))
+        .await
+        .map_err(|_| failed())?;
     tokio::fs::set_permissions(directory(data), std::fs::Permissions::from_mode(0o700))
         .await
         .map_err(|_| failed())?;
@@ -227,7 +229,8 @@ pub async fn activate(
             Some(progress),
         )
         .await?;
-        Ok(response.integration.state != bouncers::CrowdSecBouncerIntegrationState::PendingFirewallPolicy)
+        Ok(response.integration.state
+            != bouncers::CrowdSecBouncerIntegrationState::PendingFirewallPolicy)
     }
     .await;
     state.bouncer_configured = Some(match result {
@@ -242,7 +245,11 @@ pub async fn activate(
     save(data, &state)?;
     progress.typed_message(
         CrowdSecProgressMessageType::Success,
-        if state.bouncer_configured == Some(true) { "CrowdSec LAPI and local remediation are active" } else { "CrowdSec LAPI is active; local remediation awaits the firewall policy" },
+        if state.bouncer_configured == Some(true) {
+            "CrowdSec LAPI and local remediation are active"
+        } else {
+            "CrowdSec LAPI is active; local remediation awaits the firewall policy"
+        },
     );
     Ok(state)
 }

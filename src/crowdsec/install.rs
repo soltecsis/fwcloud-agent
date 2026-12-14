@@ -27,9 +27,8 @@ use tokio::{process::Command, time::timeout};
 
 use crate::{
     crowdsec::{
-        bouncers,
+        bouncers, collections,
         command::CrowdSecCommand,
-        collections,
         errors::{COMMAND_FAILED, OPERATION_TIMEOUT},
         models::{
             CrowdSecCollectionAcquisition, CrowdSecCollectionAcquisitionState,

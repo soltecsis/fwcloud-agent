@@ -286,7 +286,9 @@ pub async fn pending_backend() -> Result<Option<CrowdSecFirewallBackend>> {
     }
 }
 
-pub(crate) async fn restore_pending_backend(backend: Option<CrowdSecFirewallBackend>) -> Result<()> {
+pub(crate) async fn restore_pending_backend(
+    backend: Option<CrowdSecFirewallBackend>,
+) -> Result<()> {
     match backend {
         Some(backend) => write_pending_backend(backend).await,
         None => clear_pending_backend().await,
@@ -875,7 +877,10 @@ async fn install_nftables_bouncer(
     let sets_ready = nftables_blacklist_sets_are_ready().await?;
     if sets_ready {
         validate_nftables_blacklist_sets().await?;
-        emit_success(progress, "FWCloud CrowdSec NFTables blacklist sets are ready");
+        emit_success(
+            progress,
+            "FWCloud CrowdSec NFTables blacklist sets are ready",
+        );
     }
 
     reconcile_non_selected_bouncer_backend(CrowdSecFirewallBackend::Nftables, progress).await?;
@@ -924,7 +929,10 @@ async fn install_nftables_bouncer(
     if !sets_ready {
         restore_firewall_bouncer_service().await?;
         disable_systemd_service(FIREWALL_BOUNCER_SERVICE).await?;
-        emit_warning(progress, "CrowdSec NFTables Firewall Bouncer is configured and awaits the firewall policy");
+        emit_warning(
+            progress,
+            "CrowdSec NFTables Firewall Bouncer is configured and awaits the firewall policy",
+        );
         let integration = pending_policy_status(CrowdSecFirewallBackend::Nftables);
         return Ok(CrowdSecBouncerInstallResponse {
             steps: vec![
@@ -941,12 +949,15 @@ async fn install_nftables_bouncer(
                 CrowdSecStepResult {
                     step: CrowdSecBouncerInstallStep::NftablesBlacklistSets,
                     status: CrowdSecStepStatus::Pending,
-                    message: "FWCloud CrowdSec NFTables blacklist sets await the firewall policy".to_string(),
+                    message: "FWCloud CrowdSec NFTables blacklist sets await the firewall policy"
+                        .to_string(),
                 },
                 CrowdSecStepResult {
                     step: CrowdSecBouncerInstallStep::Configuration,
                     status: CrowdSecStepStatus::Completed,
-                    message: "CrowdSec Firewall Bouncer is configured for FWCloud NFTables set-only".to_string(),
+                    message:
+                        "CrowdSec Firewall Bouncer is configured for FWCloud NFTables set-only"
+                            .to_string(),
                 },
                 boolean_step(
                     CrowdSecBouncerInstallStep::LegacyResources,
@@ -957,7 +968,8 @@ async fn install_nftables_bouncer(
                 CrowdSecStepResult {
                     step: CrowdSecBouncerInstallStep::Service,
                     status: CrowdSecStepStatus::Pending,
-                    message: "CrowdSec NFTables Firewall Bouncer awaits the firewall policy".to_string(),
+                    message: "CrowdSec NFTables Firewall Bouncer awaits the firewall policy"
+                        .to_string(),
                 },
             ],
             integration,
@@ -1736,26 +1748,14 @@ pub async fn validate_blocking_statistics_resources(
             ipv4_input && ipv4_forward && ipv6_input && ipv6_forward
         }
         CrowdSecFirewallBackend::Nftables => {
-            let ipv4_input = nftables_counter_is_ready(
-                "ip",
-                NFTABLES_V4_INPUT_BLOCKING_COUNTER,
-            )
-            .await?;
-            let ipv4_forward = nftables_counter_is_ready(
-                "ip",
-                NFTABLES_V4_FORWARD_BLOCKING_COUNTER,
-            )
-            .await?;
-            let ipv6_input = nftables_counter_is_ready(
-                "ip6",
-                NFTABLES_V6_INPUT_BLOCKING_COUNTER,
-            )
-            .await?;
-            let ipv6_forward = nftables_counter_is_ready(
-                "ip6",
-                NFTABLES_V6_FORWARD_BLOCKING_COUNTER,
-            )
-            .await?;
+            let ipv4_input =
+                nftables_counter_is_ready("ip", NFTABLES_V4_INPUT_BLOCKING_COUNTER).await?;
+            let ipv4_forward =
+                nftables_counter_is_ready("ip", NFTABLES_V4_FORWARD_BLOCKING_COUNTER).await?;
+            let ipv6_input =
+                nftables_counter_is_ready("ip6", NFTABLES_V6_INPUT_BLOCKING_COUNTER).await?;
+            let ipv6_forward =
+                nftables_counter_is_ready("ip6", NFTABLES_V6_FORWARD_BLOCKING_COUNTER).await?;
 
             ipv4_input && ipv4_forward && ipv6_input && ipv6_forward
         }
@@ -1778,17 +1778,21 @@ pub async fn collect_blocking_statistics(
 
     match backend {
         CrowdSecFirewallBackend::Iptables => {
-            let ipv4_input =
-                iptables_acc_blocking_chain_counter(IPTABLES_COMMAND, IPTABLES_V4_INPUT_BLOCKING_CHAIN)
-                    .await?;
+            let ipv4_input = iptables_acc_blocking_chain_counter(
+                IPTABLES_COMMAND,
+                IPTABLES_V4_INPUT_BLOCKING_CHAIN,
+            )
+            .await?;
             let ipv4_forward = iptables_acc_blocking_chain_counter(
                 IPTABLES_COMMAND,
                 IPTABLES_V4_FORWARD_BLOCKING_CHAIN,
             )
             .await?;
-            let ipv6_input =
-                iptables_acc_blocking_chain_counter(IP6TABLES_COMMAND, IPTABLES_V6_INPUT_BLOCKING_CHAIN)
-                    .await?;
+            let ipv6_input = iptables_acc_blocking_chain_counter(
+                IP6TABLES_COMMAND,
+                IPTABLES_V6_INPUT_BLOCKING_CHAIN,
+            )
+            .await?;
             let ipv6_forward = iptables_acc_blocking_chain_counter(
                 IP6TABLES_COMMAND,
                 IPTABLES_V6_FORWARD_BLOCKING_CHAIN,
@@ -1965,13 +1969,17 @@ async fn nftables_blocking_counter(
         ));
     }
 
-    parse_nftables_counter(String::from_utf8_lossy(&output.stdout).as_ref(), family, name)
-        .ok_or_else(|| {
-            FwcError::crowdsec(
-                FIREWALL_INTEGRATION_INVALID,
-                "FWCloud CrowdSec blocking counter is invalid",
-            )
-        })
+    parse_nftables_counter(
+        String::from_utf8_lossy(&output.stdout).as_ref(),
+        family,
+        name,
+    )
+    .ok_or_else(|| {
+        FwcError::crowdsec(
+            FIREWALL_INTEGRATION_INVALID,
+            "FWCloud CrowdSec blocking counter is invalid",
+        )
+    })
 }
 
 fn parse_nftables_counter(
@@ -2040,7 +2048,12 @@ fn parse_nftables_address_counters(
                 && set.get("table").and_then(Value::as_str) == Some(NFTABLES_V4_TABLE)
                 && set.get("name").and_then(Value::as_str) == Some(name)
         })
-        .flat_map(|set| set.get("elem").and_then(Value::as_array).into_iter().flatten())
+        .flat_map(|set| {
+            set.get("elem")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
         .filter_map(|element| {
             let element = element.get("elem")?;
             let counter = element.get("counter")?;
@@ -2108,7 +2121,11 @@ fn iptables_acc_parent_chain_is_compatible(
 async fn nftables_counter_is_ready(family: &str, name: &str) -> Result<bool> {
     let output = run_nft(&["--json", "list", "counter", family, NFTABLES_V4_TABLE, name]).await?;
     Ok(output.status.success()
-        && nftables_counter_is_compatible(String::from_utf8_lossy(&output.stdout).as_ref(), family, name))
+        && nftables_counter_is_compatible(
+            String::from_utf8_lossy(&output.stdout).as_ref(),
+            family,
+            name,
+        ))
 }
 
 fn nftables_counter_is_compatible(output: &str, family: &str, name: &str) -> bool {
@@ -2167,7 +2184,11 @@ async fn nftables_blacklist_sets_are_ready() -> Result<bool> {
         if !output.status.success() {
             all_present = false;
         } else if !nftables_blacklist_set_is_compatible(
-            String::from_utf8_lossy(&output.stdout).as_ref(), family, table, name, expected_type,
+            String::from_utf8_lossy(&output.stdout).as_ref(),
+            family,
+            table,
+            name,
+            expected_type,
         ) {
             return Err(FwcError::crowdsec(
                 FIREWALL_INTEGRATION_INVALID,
@@ -2686,13 +2707,21 @@ fn is_fwcloud_managed_firewall_rule(rule: &str) -> bool {
 
 fn is_fwcloud_iptables_blocking_chain_rule(rule: &str) -> bool {
     let chains = [
-        (IPTABLES_V4_INPUT_BLOCKING_CHAIN, "input", IPSET_V4_BLACKLIST),
+        (
+            IPTABLES_V4_INPUT_BLOCKING_CHAIN,
+            "input",
+            IPSET_V4_BLACKLIST,
+        ),
         (
             IPTABLES_V4_FORWARD_BLOCKING_CHAIN,
             "forward",
             IPSET_V4_BLACKLIST,
         ),
-        (IPTABLES_V6_INPUT_BLOCKING_CHAIN, "input", IPSET_V6_BLACKLIST),
+        (
+            IPTABLES_V6_INPUT_BLOCKING_CHAIN,
+            "input",
+            IPSET_V6_BLACKLIST,
+        ),
         (
             IPTABLES_V6_FORWARD_BLOCKING_CHAIN,
             "forward",
@@ -3323,33 +3352,29 @@ mod tests {
     };
 
     use super::{
-        bouncer_api_url_from_contents, bouncer_register_response,
-        bouncers_from_json, configuration_backend, configuration_is_fwcloud_managed,
-        configuration_is_set_only, emit_backend_startup_configuration_cleanup,
-        emit_bouncer_cleanup_result, enable_and_restart_bouncer,
-        emit_legacy_bouncer_resources_result, firewall_rules_contain_unmanaged_crowdsec,
-        integration_status,
-        legacy_bouncer_ipset_names, legacy_bouncer_jump_chains, local_api_enabled_in_configuration,
+        bouncer_api_url_from_contents, bouncer_register_response, bouncers_from_json,
+        configuration_backend, configuration_is_fwcloud_managed, configuration_is_set_only,
+        emit_backend_startup_configuration_cleanup, emit_bouncer_cleanup_result,
+        emit_legacy_bouncer_resources_result, enable_and_restart_bouncer,
+        firewall_rules_contain_unmanaged_crowdsec, integration_status,
         iptables_acc_blocking_chain_is_compatible, iptables_acc_parent_chain_is_compatible,
-        nftables_blacklist_set_is_compatible,
+        legacy_bouncer_ipset_names, legacy_bouncer_jump_chains, local_api_enabled_in_configuration,
+        managed_bouncer_name_from_contents, nftables_blacklist_set_is_compatible,
         nftables_bouncer_service_action, nftables_counter_is_compatible,
         nftables_counter_validation_arguments, nftables_set_only_configuration_contents,
         non_selected_firewall_backend, parse_ipset_address_counters, parse_ipset_entry_count,
         parse_iptables_acc_blocking_chain_counter, parse_nftables_address_counters,
-        managed_bouncer_name_from_contents, parse_nftables_counter, pending_backend_contents,
-        pending_backend_from_contents, pending_policy_status, reject_local_bouncer,
-        select_active_backend,
+        parse_nftables_counter, pending_backend_contents, pending_backend_from_contents,
+        pending_policy_status, reject_local_bouncer, select_active_backend,
         set_only_configuration_contents, validate_api_key, validate_bouncer_name,
-        BouncerConfigurationState,
-        CrowdSecBouncerIntegrationState, CrowdSecBouncerSetOnlyConfig,
+        BouncerConfigurationState, CrowdSecBouncerIntegrationState, CrowdSecBouncerSetOnlyConfig,
         CrowdSecBouncersResponse, CrowdSecFirewallBackend, CrowdSecIpSetStatus,
         CrowdSecNftablesSetOnlyConfig, NftablesBouncerServiceAction,
         BOUNCER_BACKEND_STARTUP_CONFIGURATION_ABSENT_MESSAGE,
         BOUNCER_BACKEND_STARTUP_CONFIGURATION_REMOVAL_MESSAGE, BOUNCER_CONFIG_PATH,
         BOUNCER_NFTABLES_DROP_IN_CONTENT, BOUNCER_NFTABLES_DROP_IN_PATH,
         BOUNCER_PACKAGE_TRANSITION_DROP_IN_CONTENT, BOUNCER_PACKAGE_TRANSITION_DROP_IN_PATH,
-        IPSET_SETUP_SERVICE_CONTENT,
-        IPSET_V4_BLACKLIST, IPSET_V6_BLACKLIST,
+        IPSET_SETUP_SERVICE_CONTENT, IPSET_V4_BLACKLIST, IPSET_V6_BLACKLIST,
         IPTABLES_V4_FORWARD_BLOCKING_CHAIN, IPTABLES_V4_INPUT_BLOCKING_CHAIN,
         IPTABLES_V6_FORWARD_BLOCKING_CHAIN, IPTABLES_V6_INPUT_BLOCKING_CHAIN,
         NFTABLES_V4_INPUT_BLOCKING_COUNTER, NFTABLES_V4_TABLE, NFTABLES_V6_TABLE,
@@ -3377,10 +3402,13 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(commands, vec![
-            vec!["enable", "--now", "crowdsec-firewall-bouncer.service"],
-            vec!["restart", "crowdsec-firewall-bouncer.service"],
-        ]);
+        assert_eq!(
+            commands,
+            vec![
+                vec!["enable", "--now", "crowdsec-firewall-bouncer.service"],
+                vec!["restart", "crowdsec-firewall-bouncer.service"],
+            ]
+        );
     }
 
     #[tokio::test]
@@ -3479,13 +3507,21 @@ mod tests {
     #[test]
     fn recognizes_the_iptables_acc_blocking_chain_and_parent_jump() {
         let rules = [
-            ("INPUT", IPTABLES_V4_INPUT_BLOCKING_CHAIN, IPSET_V4_BLACKLIST),
+            (
+                "INPUT",
+                IPTABLES_V4_INPUT_BLOCKING_CHAIN,
+                IPSET_V4_BLACKLIST,
+            ),
             (
                 "FORWARD",
                 IPTABLES_V4_FORWARD_BLOCKING_CHAIN,
                 IPSET_V4_BLACKLIST,
             ),
-            ("INPUT", IPTABLES_V6_INPUT_BLOCKING_CHAIN, IPSET_V6_BLACKLIST),
+            (
+                "INPUT",
+                IPTABLES_V6_INPUT_BLOCKING_CHAIN,
+                IPSET_V6_BLACKLIST,
+            ),
             (
                 "FORWARD",
                 IPTABLES_V6_FORWARD_BLOCKING_CHAIN,
@@ -3594,8 +3630,8 @@ mod tests {
             }]
         }"#;
 
-        let counter = parse_nftables_counter(output, "ip", NFTABLES_V4_INPUT_BLOCKING_COUNTER)
-            .unwrap();
+        let counter =
+            parse_nftables_counter(output, "ip", NFTABLES_V4_INPUT_BLOCKING_COUNTER).unwrap();
 
         assert_eq!(counter.packets, 7);
         assert_eq!(counter.bytes, 560);
@@ -4021,7 +4057,10 @@ mod tests {
         assert!(!serialized.contains("api_key"));
         assert!(!serialized.contains("generated-key"));
         assert!(response.bouncers[0].bouncer_type.is_none());
-        assert_eq!(response.bouncers[0].ip_address.as_deref(), Some("192.0.2.10"));
+        assert_eq!(
+            response.bouncers[0].ip_address.as_deref(),
+            Some("192.0.2.10")
+        );
         assert_eq!(response.bouncers[0].os.as_deref(), Some("linux"));
     }
 
@@ -4147,27 +4186,54 @@ mod tests {
             assert!(bouncer_api_key_from_path(path).await.unwrap().is_none());
             let fixture = format!("{}: {}\n", "api_key", "test");
             write_if_changed(path, &fixture).await.unwrap();
-            assert_eq!(bouncer_api_key_from_path(path).await.unwrap().as_deref(), Some("test"));
+            assert_eq!(
+                bouncer_api_key_from_path(path).await.unwrap().as_deref(),
+                Some("test")
+            );
             write_if_changed(path, &fixture).await.unwrap();
             write_if_changed(path, "api_key: ''\n").await.unwrap();
             assert!(bouncer_api_key_from_path(path).await.is_err());
             assert!(remove_managed_file(path).await.unwrap());
             assert!(!remove_managed_file(path).await.unwrap());
-            assert!(remove_managed_file(dir.path().to_str().unwrap()).await.is_err());
-            assert!(write_if_changed(dir.path().to_str().unwrap(), "value").await.is_err());
-            assert!(bouncer_api_key_from_path(dir.path().to_str().unwrap()).await.is_err());
+            assert!(remove_managed_file(dir.path().to_str().unwrap())
+                .await
+                .is_err());
+            assert!(write_if_changed(dir.path().to_str().unwrap(), "value")
+                .await
+                .is_err());
+            assert!(bouncer_api_key_from_path(dir.path().to_str().unwrap())
+                .await
+                .is_err());
         }
 
         #[test]
         fn bouncer_configuration_recognizes_backends_and_rejects_rule_management() {
-            assert_eq!(configuration_backend("mode: ipset\n"), Some(CrowdSecFirewallBackend::Iptables));
-            assert_eq!(configuration_backend("mode: \"nftables\"\n"), Some(CrowdSecFirewallBackend::Nftables));
+            assert_eq!(
+                configuration_backend("mode: ipset\n"),
+                Some(CrowdSecFirewallBackend::Iptables)
+            );
+            assert_eq!(
+                configuration_backend("mode: \"nftables\"\n"),
+                Some(CrowdSecFirewallBackend::Nftables)
+            );
             assert_eq!(configuration_backend("mode: invalid\n"), None);
             assert_eq!(configuration_backend("other: ipset\n"), None);
-            assert!(configuration_contains_bouncer_rule_settings("iptables_chains:\n", CrowdSecFirewallBackend::Iptables));
-            assert!(configuration_contains_bouncer_rule_settings("nftables_hooks:\n", CrowdSecFirewallBackend::Nftables));
-            assert!(configuration_contains_bouncer_rule_settings("set-only: false\n", CrowdSecFirewallBackend::Nftables));
-            assert!(!configuration_is_set_only("mode: ipset\n", CrowdSecFirewallBackend::Iptables));
+            assert!(configuration_contains_bouncer_rule_settings(
+                "iptables_chains:\n",
+                CrowdSecFirewallBackend::Iptables
+            ));
+            assert!(configuration_contains_bouncer_rule_settings(
+                "nftables_hooks:\n",
+                CrowdSecFirewallBackend::Nftables
+            ));
+            assert!(configuration_contains_bouncer_rule_settings(
+                "set-only: false\n",
+                CrowdSecFirewallBackend::Nftables
+            ));
+            assert!(!configuration_is_set_only(
+                "mode: ipset\n",
+                CrowdSecFirewallBackend::Iptables
+            ));
             assert_eq!(pending_backend_from_contents("unknown"), None);
         }
 
@@ -4176,8 +4242,15 @@ mod tests {
             assert!(parse_iptables_acc_blocking_chain_counter("1 2 DROP\n3 4 DROP\n").is_none());
             assert!(parse_iptables_acc_blocking_chain_counter("invalid 2 DROP\n").is_none());
             assert!(parse_iptables_acc_blocking_chain_counter("1 2 ACCEPT\n").is_none());
-            assert_eq!(parse_ipset_entry_count("add other 192.0.2.1\nadd wanted 192.0.2.2\n", "wanted"), 1);
-            assert!(parse_ipset_address_counters("add wanted 192.0.2.2 packets 0 bytes 2\nadd wanted 192.0.2.3 packets x bytes 1\n", "wanted").is_empty());
+            assert_eq!(
+                parse_ipset_entry_count("add other 192.0.2.1\nadd wanted 192.0.2.2\n", "wanted"),
+                1
+            );
+            assert!(parse_ipset_address_counters(
+                "add wanted 192.0.2.2 packets 0 bytes 2\nadd wanted 192.0.2.3 packets x bytes 1\n",
+                "wanted"
+            )
+            .is_empty());
             assert!(parse_nftables_counter("invalid", "ip", "counter").is_none());
             assert!(parse_nftables_counter(r#"{"nftables":[{"counter":{"family":"ip6","table":"filter","name":"counter","packets":1,"bytes":2}}]}"#, "ip", "counter").is_none());
             assert!(parse_nftables_address_counters("{}", "ip", "set").is_empty());
@@ -4189,10 +4262,16 @@ mod tests {
             assert!(bouncer_api_key_from_contents("api_key: ''\n").is_err());
             assert!(bouncer_api_key_from_contents("other: key\n").is_err());
             let fixture = format!("{}: '{}'\n", "api_key", "test");
-            assert_eq!(bouncer_api_key_from_contents(&fixture).unwrap().as_deref(), Some("test"));
+            assert_eq!(
+                bouncer_api_key_from_contents(&fixture).unwrap().as_deref(),
+                Some("test")
+            );
             assert!(bouncer_api_url_from_contents("mode: ipset\n").is_err());
             assert!(bouncer_api_url_from_contents("api_url: not-a-url\n").is_err());
-            assert_eq!(bouncer_api_url_from_contents("api_url: http://127.0.0.1:8080\n").unwrap(), "http://127.0.0.1:8080");
+            assert_eq!(
+                bouncer_api_url_from_contents("api_url: http://127.0.0.1:8080\n").unwrap(),
+                "http://127.0.0.1:8080"
+            );
         }
     }
 }

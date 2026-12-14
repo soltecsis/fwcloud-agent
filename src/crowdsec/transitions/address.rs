@@ -327,7 +327,9 @@ pub async fn prepare(
     if changed {
         preflight(request, progress).await?;
     }
-    tokio::fs::create_dir_all(directory(data)).await.map_err(|_| failed())?;
+    tokio::fs::create_dir_all(directory(data))
+        .await
+        .map_err(|_| failed())?;
     tokio::fs::set_permissions(directory(data), std::fs::Permissions::from_mode(0o700))
         .await
         .map_err(|_| failed())?;

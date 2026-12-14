@@ -1160,39 +1160,81 @@ mod tests {
             write_if_changed(name, "first").await.unwrap();
             write_if_changed(name, "second").await.unwrap();
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
-            assert!(write_if_changed(dir.path().to_str().unwrap(), "invalid").await.is_err());
+            assert!(write_if_changed(dir.path().to_str().unwrap(), "invalid")
+                .await
+                .is_err());
             assert!(command_exists(name));
             assert!(!command_exists(dir.path().to_str().unwrap()));
         }
 
         #[test]
         fn package_diagnostics_and_removal_messages_cover_all_outcomes() {
-            assert_eq!(package_removal_message(&[], &[]), "No CrowdSec packages were requested for removal");
+            assert_eq!(
+                package_removal_message(&[], &[]),
+                "No CrowdSec packages were requested for removal"
+            );
             assert!(package_removal_message(&[], &["crowdsec"]).contains("already absent"));
             assert!(package_removal_message(&["crowdsec"], &[]).contains("crowdsec"));
             assert!(package_removal_message(&["crowdsec"], &["bouncer"]).contains("bouncer"));
-            assert!(package_command_failure_message("", "cscli capi register failed").contains("automatic CAPI registration"));
-            assert!(package_command_failure_message("", "cscli capi register http 403: rejected").contains("HTTP 403"));
-            assert!(package_command_failure_message("unrelated", "error").contains("package manager output"));
+            assert!(
+                package_command_failure_message("", "cscli capi register failed")
+                    .contains("automatic CAPI registration")
+            );
+            assert!(
+                package_command_failure_message("", "cscli capi register http 403: rejected")
+                    .contains("HTTP 403")
+            );
+            assert!(package_command_failure_message("unrelated", "error")
+                .contains("package manager output"));
         }
 
         #[test]
         fn distribution_and_package_status_use_explicit_matching() {
-            assert!(matches!(package_manager_for_os_release("ubuntu", true, false, false), Some(PackageManager::Apt)));
-            assert!(matches!(package_manager_for_os_release("fedora", false, true, true), Some(PackageManager::Dnf)));
-            assert!(matches!(package_manager_for_os_release("rocky", false, false, true), Some(PackageManager::Yum)));
+            assert!(matches!(
+                package_manager_for_os_release("ubuntu", true, false, false),
+                Some(PackageManager::Apt)
+            ));
+            assert!(matches!(
+                package_manager_for_os_release("fedora", false, true, true),
+                Some(PackageManager::Dnf)
+            ));
+            assert!(matches!(
+                package_manager_for_os_release("rocky", false, false, true),
+                Some(PackageManager::Yum)
+            ));
             assert!(package_manager_for_os_release("unknown", true, true, true).is_none());
-            assert!(matches!(apt_package_state(false, "installed"), PackageState::Absent));
-            assert!(matches!(apt_package_state(true, "installed"), PackageState::Installed));
-            assert!(matches!(apt_package_state(true, "config-files"), PackageState::Absent));
-            assert!(matches!(apt_package_state(true, "half-installed"), PackageState::Pending));
-            assert_eq!(os_release_value("ID=ubuntu\nVERSION_ID=\"24.04\"\n", "VERSION_ID").as_deref(), Some("24.04"));
+            assert!(matches!(
+                apt_package_state(false, "installed"),
+                PackageState::Absent
+            ));
+            assert!(matches!(
+                apt_package_state(true, "installed"),
+                PackageState::Installed
+            ));
+            assert!(matches!(
+                apt_package_state(true, "config-files"),
+                PackageState::Absent
+            ));
+            assert!(matches!(
+                apt_package_state(true, "half-installed"),
+                PackageState::Pending
+            ));
+            assert_eq!(
+                os_release_value("ID=ubuntu\nVERSION_ID=\"24.04\"\n", "VERSION_ID").as_deref(),
+                Some("24.04")
+            );
             assert_eq!(os_release_value("ID=ubuntu\n", "MISSING"), None);
         }
 
         #[test]
         fn repository_validator_rejects_unexpected_sections_and_settings() {
-            for contents in ["", "name=crowdsec_crowdsec", "[other]\n", "[crowdsec_crowdsec]\n[crowdsec_crowdsec]\n", "[crowdsec_crowdsec]\ngpgcheck=0\n"] {
+            for contents in [
+                "",
+                "name=crowdsec_crowdsec",
+                "[other]\n",
+                "[crowdsec_crowdsec]\n[crowdsec_crowdsec]\n",
+                "[crowdsec_crowdsec]\ngpgcheck=0\n",
+            ] {
                 assert!(validate_rpm_repository_configuration(contents).is_err());
             }
         }

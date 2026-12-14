@@ -495,12 +495,10 @@ mod tests {
         assert!(parse_remaining_duration("").is_none());
         assert!(parse_remaining_duration("invalid").is_none());
         assert!(parse_remaining_duration("NaNs").is_none());
-        assert!(
-            decision_from_json(&json!({ "id": 1 }), None)
-                .unwrap()
-                .expires_at
-                .is_none()
-        );
+        assert!(decision_from_json(&json!({ "id": 1 }), None)
+            .unwrap()
+            .expires_at
+            .is_none());
     }
 
     #[test]

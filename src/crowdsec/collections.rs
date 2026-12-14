@@ -40,10 +40,10 @@ use crate::{
             OPERATION_TIMEOUT,
         },
         models::{
-            CrowdSecCollection, CrowdSecCollectionAcquisition,
-            CrowdSecCollectionAcquisitionState, CrowdSecCollectionOperation,
-            CrowdSecCollectionOperationResponse, CrowdSecCollectionServiceReloadState,
-            CrowdSecCollectionState, CrowdSecCollectionsResponse,
+            CrowdSecCollection, CrowdSecCollectionAcquisition, CrowdSecCollectionAcquisitionState,
+            CrowdSecCollectionOperation, CrowdSecCollectionOperationResponse,
+            CrowdSecCollectionServiceReloadState, CrowdSecCollectionState,
+            CrowdSecCollectionsResponse,
         },
     },
     errors::{FwcError, Result},
@@ -59,7 +59,8 @@ const DETECT_CONFIGURATION_PATH: &str = "/var/lib/crowdsec/data/detect.yaml";
 const MANAGED_ACQUISITION_HEADER: &str = "# This acquisition file is managed by FWCloud.";
 const MANAGED_ACQUISITION_COLLECTION_PREFIX: &str = "# Collection: ";
 const MANAGED_ACQUISITION_LABEL_TYPE_PREFIX: &str = "# Parser type: ";
-const MANAGED_ACQUISITION_MANUAL_REVIEW: &str = "# Manual review is required before configuring this acquisition.";
+const MANAGED_ACQUISITION_MANUAL_REVIEW: &str =
+    "# Manual review is required before configuring this acquisition.";
 const MANAGED_ACQUISITION_CANDIDATE_LABEL_TYPE_PREFIX: &str = "# Candidate parser type: ";
 
 pub async fn list(installed_only: bool) -> Result<CrowdSecCollectionsResponse> {
@@ -222,7 +223,9 @@ pub(crate) async fn ensure_managed_acquisition(
 ) -> Result<CrowdSecCollectionAcquisition> {
     let file_path = managed_acquisition_file_path(collection)?;
     match fs::read_to_string(&file_path).await {
-        Ok(contents) => return managed_acquisition_from_contents(collection, &file_path, &contents),
+        Ok(contents) => {
+            return managed_acquisition_from_contents(collection, &file_path, &contents)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(FwcError::from(error)),
     }
@@ -236,7 +239,9 @@ pub(crate) async fn ensure_managed_acquisition(
                 &managed_acquisition_initial_contents(collection, label_type),
             )
             .await?;
-            Ok(ready_managed_acquisition(collection, &file_path, label_type))
+            Ok(ready_managed_acquisition(
+                collection, &file_path, label_type,
+            ))
         }
         _ => {
             write_initial_managed_acquisition(
@@ -354,7 +359,8 @@ pub async fn update_managed_acquisition(
     }
     let log_paths = validated_log_paths(log_paths)?;
     reject_conflicting_log_paths(&acquisition.file_path, &log_paths).await?;
-    let contents = managed_acquisition_contents(collection, acquisition.label_type.as_deref(), &log_paths)?;
+    let contents =
+        managed_acquisition_contents(collection, acquisition.label_type.as_deref(), &log_paths)?;
     let previous_contents = fs::read(&acquisition.file_path).await?;
 
     write_validate_and_reload_acquisition(
@@ -460,7 +466,10 @@ fn restore_acquisition_after_validation_failure(
     Err(validation_error)
 }
 
-async fn restore_acquisition_after_reload_failure(path: &Path, previous_contents: &[u8]) -> Result<()> {
+async fn restore_acquisition_after_reload_failure(
+    path: &Path,
+    previous_contents: &[u8],
+) -> Result<()> {
     write_acquisition_atomically(path, previous_contents)?;
     reload_crowdsec_service().await
 }
@@ -504,7 +513,12 @@ async fn validate_crowdsec_configuration() -> Result<()> {
         Command::new(CROWDSEC_COMMAND).arg("-t").output(),
     )
     .await
-    .map_err(|_| FwcError::crowdsec(OPERATION_TIMEOUT, "CrowdSec configuration validation timed out"))?
+    .map_err(|_| {
+        FwcError::crowdsec(
+            OPERATION_TIMEOUT,
+            "CrowdSec configuration validation timed out",
+        )
+    })?
     .map_err(|_| FwcError::crowdsec(COMMAND_FAILED, "Unable to validate CrowdSec configuration"))?;
 
     if output.status.success() {
@@ -597,7 +611,9 @@ fn crowdsec_configuration_path(contents: &str, key: &str) -> Option<PathBuf> {
         } else {
             value.trim_matches('\'').to_string()
         };
-        Path::new(&value).is_absolute().then_some(PathBuf::from(value))
+        Path::new(&value)
+            .is_absolute()
+            .then_some(PathBuf::from(value))
     })
 }
 
@@ -757,7 +773,8 @@ fn managed_acquisition_from_contents(
             label_type = Some(value.to_string());
         } else if line == MANAGED_ACQUISITION_MANUAL_REVIEW {
             manual_review = true;
-        } else if let Some(value) = line.strip_prefix(MANAGED_ACQUISITION_CANDIDATE_LABEL_TYPE_PREFIX)
+        } else if let Some(value) =
+            line.strip_prefix(MANAGED_ACQUISITION_CANDIDATE_LABEL_TYPE_PREFIX)
         {
             candidate_label_types.insert(value.to_string());
         }
@@ -1114,21 +1131,22 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        collection_command_error, collection_from_json, collection_operation_response,
-        collection_service_reload_state_from_result, detected_file_acquisition_label_types_from_yaml,
-        conflicting_log_path, crowdsec_configuration_path, list_arguments,
+        automatic_configuration_unavailable, collection_command_error, collection_from_json,
+        collection_operation_response, collection_service_reload_state_from_result,
+        conflicting_log_path, crowdsec_configuration_path,
+        detected_file_acquisition_label_types_from_yaml, list_arguments,
         managed_acquisition_contents, managed_acquisition_file_name,
         managed_acquisition_from_contents, managed_acquisition_initial_contents,
-        manual_review_managed_acquisition_contents, automatic_configuration_unavailable,
-        manual_review_required, ready_managed_acquisition, remove_managed_acquisition_at,
-        selected_managed_acquisition_contents, validated_log_paths, validate_collection_name,
+        manual_review_managed_acquisition_contents, manual_review_required,
+        ready_managed_acquisition, remove_managed_acquisition_at,
+        selected_managed_acquisition_contents, validate_collection_name, validated_log_paths,
     };
     use crate::{
         crowdsec::{
             errors::{COLLECTION_CONFLICT, COLLECTION_INVALID, COLLECTION_TAINTED},
             models::{
-                CrowdSecCollectionOperation, CrowdSecCollectionOperationResponse,
-                CrowdSecCollectionAcquisitionState, CrowdSecCollectionServiceReloadState,
+                CrowdSecCollectionAcquisitionState, CrowdSecCollectionOperation,
+                CrowdSecCollectionOperationResponse, CrowdSecCollectionServiceReloadState,
                 CrowdSecCollectionState,
             },
         },
@@ -1347,12 +1365,11 @@ detect:
                 .unwrap(),
             vec!["nginx", "openresty"]
         );
-        assert!(detected_file_acquisition_label_types_from_yaml(
-            catalog,
-            "crowdsecurity/sshd"
-        )
-        .unwrap()
-        .is_empty());
+        assert!(
+            detected_file_acquisition_label_types_from_yaml(catalog, "crowdsecurity/sshd")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1486,16 +1503,23 @@ detect:
             .unwrap(),
         )
         .unwrap();
-        assert!(remove_managed_acquisition_at("crowdsecurity/nginx", &path_string)
-            .await
-            .unwrap());
+        assert!(
+            remove_managed_acquisition_at("crowdsecurity/nginx", &path_string)
+                .await
+                .unwrap()
+        );
         assert!(!path.exists());
 
-        std::fs::write(&path, "source: file\nfilenames:\n  - /var/log/nginx/access.log\n")
-            .unwrap();
-        assert!(!remove_managed_acquisition_at("crowdsecurity/nginx", &path_string)
-            .await
-            .unwrap());
+        std::fs::write(
+            &path,
+            "source: file\nfilenames:\n  - /var/log/nginx/access.log\n",
+        )
+        .unwrap();
+        assert!(
+            !remove_managed_acquisition_at("crowdsecurity/nginx", &path_string)
+                .await
+                .unwrap()
+        );
         assert!(path.exists());
 
         std::fs::remove_dir_all(root).unwrap();
@@ -1594,7 +1618,10 @@ detect:
             let response = serde_json::to_value(response).unwrap();
 
             assert_eq!(response["service_reload"], json!("failed"));
-            assert_eq!(response["processed_collections"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                response["processed_collections"].as_array().unwrap().len(),
+                1
+            );
             assert!(response["message"]
                 .as_str()
                 .unwrap()
@@ -1625,32 +1652,64 @@ detect:
             }
             assert!(validate_collection_name("crowdsecurity/nginx").is_ok());
             assert!(validate_collection_name(&format!("{}/name", "a".repeat(65))).is_err());
-            for parser in ["", " leading", "trailing ", "line\nbreak"] { assert!(validate_acquisition_label_type(parser).is_err()); }
+            for parser in ["", " leading", "trailing ", "line\nbreak"] {
+                assert!(validate_acquisition_label_type(parser).is_err());
+            }
             assert!(validate_acquisition_label_type(&"x".repeat(129)).is_err());
             assert!(validate_acquisition_label_type("nginx").is_ok());
         }
 
         #[test]
         fn acquisition_paths_are_checked_deduplicated_and_unescaped() {
-            assert_eq!(validated_log_paths(&["/var/log/a".into(), "/var/log/a".into(), "/var/log/b".into()]).unwrap(), vec!["/var/log/a", "/var/log/b"]);
+            assert_eq!(
+                validated_log_paths(&[
+                    "/var/log/a".into(),
+                    "/var/log/a".into(),
+                    "/var/log/b".into()
+                ])
+                .unwrap(),
+                vec!["/var/log/a", "/var/log/b"]
+            );
             for value in ["", "relative/path", " /var/log/a", "/var/log/a\n"] {
                 assert!(validated_log_paths(&[value.to_string()]).is_err());
             }
             assert!(validated_log_paths(&[format!("/{}", "a".repeat(1024))]).is_err());
             let contents = "# ignored\nfilenames:\n  - \"/var/log/a\"\n  - /var/log/b\nlabels:\n  type: nginx\n";
-            assert_eq!(log_paths_from_acquisition(contents), vec!["/var/log/a", "/var/log/b"]);
-            assert_eq!(conflicting_log_path(&["/var/log/b".into()], contents).as_deref(), Some("/var/log/b"));
+            assert_eq!(
+                log_paths_from_acquisition(contents),
+                vec!["/var/log/a", "/var/log/b"]
+            );
+            assert_eq!(
+                conflicting_log_path(&["/var/log/b".into()], contents).as_deref(),
+                Some("/var/log/b")
+            );
             assert_eq!(conflicting_log_path(&["/var/log/c".into()], contents), None);
             assert!(yaml_string_value("\"unterminated").is_none());
         }
 
         #[test]
         fn acquisition_configuration_handles_invalid_or_missing_metadata() {
-            assert!(managed_acquisition_from_contents("owner/name", "/tmp/a", "filenames: []\n").is_err());
-            assert_eq!(crowdsec_configuration_path("# path: /ignored\npath: relative\n", "path"), None);
-            assert_eq!(crowdsec_configuration_path("path: '/var/log/example'\n", "path").unwrap(), PathBuf::from("/var/log/example"));
-            assert_eq!(crowdsec_configuration_path("path: \"unterminated\n", "path"), None);
-            assert_eq!(serde_json::from_str::<String>(&yaml_string("quote \" and \\ slash").unwrap()).unwrap(), "quote \" and \\ slash");
+            assert!(
+                managed_acquisition_from_contents("owner/name", "/tmp/a", "filenames: []\n")
+                    .is_err()
+            );
+            assert_eq!(
+                crowdsec_configuration_path("# path: /ignored\npath: relative\n", "path"),
+                None
+            );
+            assert_eq!(
+                crowdsec_configuration_path("path: '/var/log/example'\n", "path").unwrap(),
+                PathBuf::from("/var/log/example")
+            );
+            assert_eq!(
+                crowdsec_configuration_path("path: \"unterminated\n", "path"),
+                None
+            );
+            assert_eq!(
+                serde_json::from_str::<String>(&yaml_string("quote \" and \\ slash").unwrap())
+                    .unwrap(),
+                "quote \" and \\ slash"
+            );
         }
 
         #[test]
@@ -1660,7 +1719,10 @@ detect:
                 {"name":"a", "status":"enabled", "local_version":"1"},
                 {"name":"m", "tainted":true}, {"status":"enabled"}, null
             ]}));
-            assert_eq!(result.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), vec!["a", "m", "z"]);
+            assert_eq!(
+                result.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+                vec!["a", "m", "z"]
+            );
             assert_eq!(result[0].state, CrowdSecCollectionState::Installed);
             assert_eq!(result[1].state, CrowdSecCollectionState::Tainted);
             assert_eq!(result[2].state, CrowdSecCollectionState::Disabled);
@@ -1676,10 +1738,15 @@ detect:
             let path = dir.path().join("acquisition.yaml");
             write_acquisition_atomically(&path, b"first").unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), b"first");
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
             write_acquisition_atomically(&path, b"second").unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), b"second");
-            assert!(write_acquisition_atomically(&dir.path().join("missing/file"), b"data").is_err());
+            assert!(
+                write_acquisition_atomically(&dir.path().join("missing/file"), b"data").is_err()
+            );
         }
     }
 }

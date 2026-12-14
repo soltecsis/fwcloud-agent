@@ -33,9 +33,9 @@ use crate::{
         errors::{FIREWALL_INTEGRATION_INVALID, OPERATION_TIMEOUT},
         lapi,
         models::{
-            CrowdSecFirewallBackend, CrowdSecFirewallBouncerStatus,
-            CrowdSecHealthState, CrowdSecHealthStatus, CrowdSecPackageStatus,
-            CrowdSecServiceStatus, CrowdSecStatusCount, CrowdSecStatusResponse,
+            CrowdSecFirewallBackend, CrowdSecFirewallBouncerStatus, CrowdSecHealthState,
+            CrowdSecHealthStatus, CrowdSecPackageStatus, CrowdSecServiceStatus,
+            CrowdSecStatusCount, CrowdSecStatusResponse,
         },
         packages,
     },
@@ -73,7 +73,10 @@ pub async fn status() -> Result<CrowdSecStatusResponse> {
     let bouncer_status_error = pending_bouncer_error.or(bouncer_backend_error);
     let bouncer_status = match (pending_bouncer_backend, bouncer_status_error) {
         (_, Some(message)) => unavailable_bouncer_status(message),
-        (Some(backend), None) => match (bouncers::status(backend).await, bouncers::configured_backend().await) {
+        (Some(backend), None) => match (
+            bouncers::status(backend).await,
+            bouncers::configured_backend().await,
+        ) {
             (Ok(status), Ok(configured_backend)) => {
                 pending_bouncer_status(status, configured_backend == Some(backend))
             }
@@ -81,7 +84,9 @@ pub async fn status() -> Result<CrowdSecStatusResponse> {
         },
         (None, None) => match bouncers::status(bouncer_backend).await {
             Ok(status) => status,
-            Err(_) => unavailable_bouncer_status("Unable to determine CrowdSec Firewall Bouncer status"),
+            Err(_) => {
+                unavailable_bouncer_status("Unable to determine CrowdSec Firewall Bouncer status")
+            }
         },
     };
     let (crowdsec_running, service_status_error) = crowdsec_service_status(&packages).await;
@@ -116,10 +121,18 @@ pub async fn status() -> Result<CrowdSecStatusResponse> {
     })
 }
 
-fn pending_bouncer_status(mut status: bouncers::CrowdSecBouncerIntegrationStatus, configured: bool) -> bouncers::CrowdSecBouncerIntegrationStatus {
+fn pending_bouncer_status(
+    mut status: bouncers::CrowdSecBouncerIntegrationStatus,
+    configured: bool,
+) -> bouncers::CrowdSecBouncerIntegrationStatus {
     use bouncers::CrowdSecBouncerIntegrationState as State;
-    if configured && !status.managed_configuration && !status.service_running
-        && matches!(status.state, State::MissingBlacklistSets | State::ServiceInactive)
+    if configured
+        && !status.managed_configuration
+        && !status.service_running
+        && matches!(
+            status.state,
+            State::MissingBlacklistSets | State::ServiceInactive
+        )
     {
         status.state = State::PendingFirewallPolicy;
         status.message = "CrowdSec Firewall Bouncer is configured and awaits activation after installing the firewall policy".to_string();
@@ -374,7 +387,10 @@ async fn service_is_running(service: &str) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{crowdsec_service_health, crowdsec_version_from_output, non_ipset_count_status, pending_bouncer_status};
+    use super::{
+        crowdsec_service_health, crowdsec_version_from_output, non_ipset_count_status,
+        pending_bouncer_status,
+    };
     use crate::crowdsec::{
         bouncers::{
             CrowdSecBouncerIntegrationState, CrowdSecBouncerIntegrationStatus, CrowdSecIpSetStatus,
@@ -427,20 +443,32 @@ mod tests {
         let mut pending = ready_bouncer_status();
         pending.service_running = false;
         pending.state = CrowdSecBouncerIntegrationState::MissingBlacklistSets;
-        assert_eq!(pending_bouncer_status(pending, true).state, CrowdSecBouncerIntegrationState::PendingFirewallPolicy);
+        assert_eq!(
+            pending_bouncer_status(pending, true).state,
+            CrowdSecBouncerIntegrationState::PendingFirewallPolicy
+        );
 
-        assert_eq!(pending_bouncer_status(ready_bouncer_status(), true).state, CrowdSecBouncerIntegrationState::Ready);
+        assert_eq!(
+            pending_bouncer_status(ready_bouncer_status(), true).state,
+            CrowdSecBouncerIntegrationState::Ready
+        );
 
         let mut invalid = ready_bouncer_status();
         invalid.state = CrowdSecBouncerIntegrationState::ManagedConfiguration;
         invalid.managed_configuration = true;
         invalid.service_running = false;
-        assert_eq!(pending_bouncer_status(invalid, true).state, CrowdSecBouncerIntegrationState::ManagedConfiguration);
+        assert_eq!(
+            pending_bouncer_status(invalid, true).state,
+            CrowdSecBouncerIntegrationState::ManagedConfiguration
+        );
 
         let mut missing_configuration = ready_bouncer_status();
         missing_configuration.service_running = false;
         missing_configuration.state = CrowdSecBouncerIntegrationState::MissingBlacklistSets;
-        assert_eq!(pending_bouncer_status(missing_configuration, false).state, CrowdSecBouncerIntegrationState::MissingBlacklistSets);
+        assert_eq!(
+            pending_bouncer_status(missing_configuration, false).state,
+            CrowdSecBouncerIntegrationState::MissingBlacklistSets
+        );
     }
 
     #[test]
@@ -473,7 +501,8 @@ mod tests {
 
     #[test]
     fn reports_nftables_blacklist_counts_as_not_applicable() {
-        let count = non_ipset_count_status("CrowdSec Firewall Bouncer uses NFTables instead of IPSet");
+        let count =
+            non_ipset_count_status("CrowdSec Firewall Bouncer uses NFTables instead of IPSet");
 
         assert_eq!(count.count, None);
         assert_eq!(count.state, CrowdSecHealthState::NotApplicable);
