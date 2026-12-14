@@ -1425,4 +1425,65 @@ mod tests {
         let body: serde_json::Value = awtest::read_body_json(response).await;
         assert_eq!(body["message"], "WebSocket id not found");
     }
+
+    #[actix_web::test]
+    async fn missing_transition_is_reported_without_system_operations() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::policy_test_config(vec![]);
+        config.data_dir = directory.path().to_str().unwrap().to_owned();
+        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let app = awtest::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::new(config)))
+                .app_data(web::Data::new(store))
+                .service(super::crowdsec_transition)
+                .service(super::activate_crowdsec_transition)
+                .service(super::recover_crowdsec_transition)
+                .service(super::finalize_crowdsec_transition),
+        )
+        .await;
+        let id = uuid::Uuid::new_v4();
+        let request = awtest::TestRequest::get()
+            .uri(&format!("/crowdsec/transitions/{id}"))
+            .to_request();
+        let response = awtest::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        let body: serde_json::Value = awtest::read_body_json(response).await;
+        assert_eq!(body["code"], crate::crowdsec::errors::TRANSITION_UNSUPPORTED);
+
+        for path in ["/crowdsec/transitions/activate", "/crowdsec/transitions/recover", "/crowdsec/transitions/finalize"] {
+            let body = if path.ends_with("activate") {
+                json!({ "transition_id": id })
+            } else {
+                json!({ "transition_id": id, "confirm": true })
+            };
+            let request = awtest::TestRequest::post().uri(path).set_json(body).to_request();
+            let response = awtest::call_service(&app, request).await;
+            assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{path}");
+            let body: serde_json::Value = awtest::read_body_json(response).await;
+            assert_eq!(body["code"], crate::crowdsec::errors::TRANSITION_UNSUPPORTED, "{path}");
+            assert_eq!(body["message"], "CrowdSec transition is not found", "{path}");
+        }
+    }
+
+    #[actix_web::test]
+    async fn invalid_statistics_sampling_is_rejected_before_checking_services() {
+        let config = Arc::new(crate::config::Config::policy_test_config(vec![]));
+        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let app = awtest::init_service(
+            App::new()
+                .app_data(web::Data::new(config))
+                .app_data(web::Data::new(store))
+                .service(super::update_crowdsec_bouncer_statistics_sampling),
+        )
+        .await;
+        for (interval, samples, cache) in [(0, 1, 1), (1, 0, 1), (1, 1, 0)] {
+            let request = awtest::TestRequest::put()
+                .uri("/crowdsec/bouncer/statistics/sampling")
+                .set_json(json!({ "enabled": true, "sampling_interval": interval, "request_max_samples": samples, "cache_max_size": cache }))
+                .to_request();
+            let response = awtest::call_service(&app, request).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+    }
 }
