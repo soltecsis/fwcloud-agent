@@ -1517,6 +1517,59 @@ mod tests {
     }
 
     #[actix_web::test]
+    async fn statistics_routes_read_and_consume_cached_samples_in_batches() {
+        use crate::crowdsec::statistics::{
+            append_cached_sample, CrowdSecFirewallBouncerCounter,
+            CrowdSecFirewallBouncerStatisticsConfig, CrowdSecFirewallBouncerStatisticsConfigStore,
+            CrowdSecFirewallBouncerStatisticsSample,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path().to_str().unwrap();
+        let store = CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let configuration = CrowdSecFirewallBouncerStatisticsConfig {
+            request_max_samples: 1,
+            ..Default::default()
+        };
+        store.replace(configuration.clone()).unwrap();
+        for generation in [1, 2] {
+            append_cached_sample(data_dir, CrowdSecFirewallBouncerStatisticsSample {
+                collected_at: "2026-01-01T00:00:00Z".to_owned(),
+                policy_generation: generation,
+                ipv4_input: CrowdSecFirewallBouncerCounter::default(),
+                ipv4_forward: CrowdSecFirewallBouncerCounter::default(),
+                ipv6_input: CrowdSecFirewallBouncerCounter::default(),
+                ipv6_forward: CrowdSecFirewallBouncerCounter::default(),
+                addresses: vec![],
+            }, configuration.cache_max_size).unwrap();
+        }
+        let collector = crate::workers::crowdsec_firewall_bouncer_statistics::CrowdSecFirewallBouncerStatisticsCollector::new(data_dir, store);
+        let app = awtest::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::new(crate::config::Config::policy_test_config(vec![]))))
+                .app_data(web::Data::new(collector))
+                .service(super::crowdsec_bouncer_statistics)
+                .service(super::take_crowdsec_bouncer_statistics_samples),
+        ).await;
+
+        let response = awtest::call_service(&app, awtest::TestRequest::get().uri("/crowdsec/bouncer/statistics").to_request()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = awtest::read_body_json(response).await;
+        assert_eq!(body["samples"].as_array().unwrap().len(), 2);
+
+        for generation in [1, 2] {
+            let response = awtest::call_service(&app, awtest::TestRequest::put().uri("/crowdsec/bouncer/statistics/samples").to_request()).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: serde_json::Value = awtest::read_body_json(response).await;
+            assert_eq!(body["samples"].as_array().unwrap().len(), 1);
+            assert_eq!(body["samples"][0]["policy_generation"], generation);
+        }
+        let response = awtest::call_service(&app, awtest::TestRequest::get().uri("/crowdsec/bouncer/statistics").to_request()).await;
+        let body: serde_json::Value = awtest::read_body_json(response).await;
+        assert_eq!(body["samples"], json!([]));
+    }
+
+    #[actix_web::test]
     async fn transition_route_rejects_invalid_persisted_state() {
         let directory = tempfile::tempdir().unwrap();
         let transition_dir = directory.path().join("crowdsec/transitions");
