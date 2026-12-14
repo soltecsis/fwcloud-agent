@@ -161,7 +161,7 @@ impl CrowdSecFirewallBouncerStatisticsCollector {
     }
 
     async fn initialize(&self, cfg: &Config) {
-        let configuration = match self.load_persisted_configuration(cfg.etc_dir) {
+        let configuration = match self.load_persisted_configuration(&cfg.etc_dir) {
             Ok(Some(configuration)) => configuration,
             Ok(None) => return,
             Err(error) => {
@@ -218,7 +218,7 @@ impl CrowdSecFirewallBouncerStatisticsCollector {
     async fn collect(&self, cfg: &Config) {
         let configuration = match self.configuration.configuration() {
             Ok(Some(configuration)) => configuration,
-            Ok(None) => match self.load_persisted_configuration(cfg.etc_dir) {
+            Ok(None) => match self.load_persisted_configuration(&cfg.etc_dir) {
                 Ok(Some(configuration)) => configuration,
                 Ok(None) => {
                     self.set_unavailable();

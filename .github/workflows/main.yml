@@ -125,7 +125,8 @@ jobs:
 
   rpm-package:
     needs: [build]
-    runs-on: ubuntu-latest
+    # cargo-rpm only accepts rpmbuild 4.x, provided by Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     name: RPM package
     steps:
       - uses: actions/checkout@v4

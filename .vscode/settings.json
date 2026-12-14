@@ -28,5 +28,9 @@
     "rustup",
     "suricata",
     "websockets"
-  ]
+  ],
+  "sonarlint.connectedMode.project": {
+    "connectionId": "soltecsis",
+    "projectKey": "soltecsis_fwcloud-agent"
+  }
 }

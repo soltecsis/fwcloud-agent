@@ -1,0 +1,8 @@
+[profile.ci]
+fail-fast = false
+# Application fixtures and collector configuration use separate runtime directories.
+test-threads = 4
+retries = 0
+status-level = "fail"
+final-status-level = "fail"
+success-output = "never"

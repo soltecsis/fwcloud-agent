@@ -20,7 +20,7 @@
     along with FWCloud.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-use actix::{Actor, AsyncContext, SpawnHandle, StreamHandler};
+use actix::{Actor, ActorContext, AsyncContext, SpawnHandle, StreamHandler};
 use actix_web_actors::ws::{self, CloseReason};
 use log::debug;
 use std::{
@@ -100,6 +100,7 @@ impl FwcAgentWs {
                 // if we have the HEARTBEAT_INTERVAL as 5 seconds, the FWCloud-UI can wait a maximum of
                 // 5 seconds after the request has finished.
                 ctx.cancel_future(handle);
+                ctx.stop();
             }
 
             debug!("Releasing ws data mutex (thread id: {})", thread_id::get());
@@ -148,8 +149,9 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for FwcAgentWs {
             //Ok(ws::Message::Binary(bin)) => ctx.binary(bin),
             Ok(ws::Message::Close(reason)) => {
                 ctx.close(reason);
-                ctx.cancel_future(ctx.handle());
+                ctx.stop();
             }
+            Err(_) => ctx.stop(),
             _ => (),
         }
     }

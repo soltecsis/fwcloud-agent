@@ -22,11 +22,7 @@
 
 //use std::fmt::{self, Debug};
 
-use actix_web::{
-    body::BoxBody,
-    http::{header, StatusCode},
-    HttpResponse, ResponseError,
-};
+use actix_web::{http::StatusCode, HttpResponse, ResponseError};
 use log::error;
 use thiserror::Error;
 
@@ -163,7 +159,10 @@ impl ResponseError for FwcError {
             {
                 StatusCode::CONFLICT
             }
-            FwcError::NotAllowedParameter
+            FwcError::WebSocketIdBad
+            | FwcError::DirNotFound
+            | FwcError::OnlyOneFileExpected
+            | FwcError::NotAllowedParameter
             | FwcError::BadRequest(_)
             | FwcError::AtLeastOneFile
             | FwcError::Validation(_)
@@ -176,17 +175,12 @@ impl ResponseError for FwcError {
             FwcError::ApiKeyNotValid | FwcError::ApiKeyNotFound | &FwcError::NotAllowedIP => {
                 StatusCode::FORBIDDEN
             }
+            FwcError::WebSocketIdNotFound => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
     fn error_response(&self) -> HttpResponse {
-        let mut resp = HttpResponse::new(self.status_code());
-        resp.headers_mut().insert(
-            header::CONTENT_TYPE,
-            header::HeaderValue::from_static("application/json"),
-        );
-
         error!("{}", self);
         let body = match self {
             FwcError::CrowdSecCollectionAcquisitionPathConflict {
@@ -197,19 +191,17 @@ impl ResponseError for FwcError {
                 "message": "CrowdSec acquisition path is already declared in another acquisition file",
                 "path": path,
                 "conflicting_file_path": conflicting_file_path,
-            })
-            .to_string(),
+            }),
             FwcError::CrowdSec { code, message } => {
-                serde_json::json!({ "code": code, "message": message }).to_string()
+                serde_json::json!({ "code": code, "message": message })
             }
             FwcError::CrowdSecCommandFailed { message } => serde_json::json!({
                 "code": crate::crowdsec::errors::COMMAND_FAILED,
                 "message": message,
-            })
-            .to_string(),
-            _ => serde_json::json!({ "message": self.to_string() }).to_string(),
+            }),
+            _ => serde_json::json!({ "message": self.to_string() }),
         };
-        resp.set_body(BoxBody::new(body))
+        HttpResponse::build(self.status_code()).json(body)
     }
 }
 

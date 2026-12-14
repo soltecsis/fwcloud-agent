@@ -100,7 +100,7 @@ async fn update_crowdsec_bouncer_statistics_sampling(
     ensure_crowdsec_statistics_available().await?;
 
     let _guard = cfg.mutex.crowdsec.lock().await;
-    configuration.save(cfg.etc_dir)?;
+    configuration.save(&cfg.etc_dir)?;
     store.replace(configuration.into_inner())?;
 
     Ok(HttpResponse::Ok().finish())
@@ -117,7 +117,7 @@ async fn crowdsec_bouncer_statistics_configuration(
     }
 
     let _guard = cfg.mutex.crowdsec.lock().await;
-    let configuration = CrowdSecFirewallBouncerStatisticsConfig::load_or_create(cfg.etc_dir)?;
+    let configuration = CrowdSecFirewallBouncerStatisticsConfig::load_or_create(&cfg.etc_dir)?;
     store.replace(configuration.clone())?;
 
     Ok(configuration)
@@ -173,26 +173,26 @@ async fn prepare_crowdsec_transition(
         && request.expected.local_remediation != request.target.local_remediation
     {
         Ok(HttpResponse::Ok().json(
-            crate::crowdsec::transitions::remediation::prepare(cfg.data_dir, &request, &progress)
+            crate::crowdsec::transitions::remediation::prepare(&cfg.data_dir, &request, &progress)
                 .await?,
         ))
     } else if request.authority_changed
         && request.target.mode == crate::crowdsec::transitions::TransitionMode::Machine
     {
         Ok(HttpResponse::Ok().json(
-            crate::crowdsec::transitions::remote::prepare(cfg.data_dir, &request, &progress)
+            crate::crowdsec::transitions::remote::prepare(&cfg.data_dir, &request, &progress)
                 .await?,
         ))
     } else if request.authority_changed
         && request.target.mode == crate::crowdsec::transitions::TransitionMode::Lapi
     {
         Ok(HttpResponse::Ok().json(
-            crate::crowdsec::transitions::local_lapi::prepare(cfg.data_dir, &request, &progress)
+            crate::crowdsec::transitions::local_lapi::prepare(&cfg.data_dir, &request, &progress)
                 .await?,
         ))
     } else {
         Ok(HttpResponse::Ok().json(
-            crate::crowdsec::transitions::address::prepare(cfg.data_dir, &request, &progress)
+            crate::crowdsec::transitions::address::prepare(&cfg.data_dir, &request, &progress)
                 .await?,
         ))
     }
@@ -211,21 +211,21 @@ async fn activate_crowdsec_transition(
             "A transition identifier is required",
         ));
     }
-    match crate::crowdsec::transitions::kind(cfg.data_dir, request.transition_id).await? {
+    match crate::crowdsec::transitions::kind(&cfg.data_dir, request.transition_id).await? {
         crate::crowdsec::transitions::TransitionKind::Address => Ok(HttpResponse::Ok().json(
-            crate::crowdsec::transitions::address::activate(cfg.data_dir, &request, &progress)
+            crate::crowdsec::transitions::address::activate(&cfg.data_dir, &request, &progress)
                 .await?,
         )),
         crate::crowdsec::transitions::TransitionKind::Remote => Ok(HttpResponse::Ok().json(
-            crate::crowdsec::transitions::remote::activate(cfg.data_dir, &request, &progress)
+            crate::crowdsec::transitions::remote::activate(&cfg.data_dir, &request, &progress)
                 .await?,
         )),
         crate::crowdsec::transitions::TransitionKind::Remediation => Ok(HttpResponse::Ok().json(
-            crate::crowdsec::transitions::remediation::activate(cfg.data_dir, &request, &progress)
+            crate::crowdsec::transitions::remediation::activate(&cfg.data_dir, &request, &progress)
                 .await?,
         )),
         crate::crowdsec::transitions::TransitionKind::Lapi => Ok(HttpResponse::Ok().json(
-            crate::crowdsec::transitions::local_lapi::activate(cfg.data_dir, &request, &progress)
+            crate::crowdsec::transitions::local_lapi::activate(&cfg.data_dir, &request, &progress)
                 .await?,
         )),
     }
@@ -237,15 +237,15 @@ async fn crowdsec_transition(
     id: web::Path<uuid::Uuid>,
 ) -> Result<HttpResponse> {
     let _guard = cfg.mutex.crowdsec.lock().await;
-    match crate::crowdsec::transitions::kind(cfg.data_dir, *id).await? {
+    match crate::crowdsec::transitions::kind(&cfg.data_dir, *id).await? {
         crate::crowdsec::transitions::TransitionKind::Address => Ok(HttpResponse::Ok()
-            .json(crate::crowdsec::transitions::address::load(cfg.data_dir, *id).await?)),
+            .json(crate::crowdsec::transitions::address::load(&cfg.data_dir, *id).await?)),
         crate::crowdsec::transitions::TransitionKind::Remote => Ok(HttpResponse::Ok()
-            .json(crate::crowdsec::transitions::remote::load(cfg.data_dir, *id).await?)),
+            .json(crate::crowdsec::transitions::remote::load(&cfg.data_dir, *id).await?)),
         crate::crowdsec::transitions::TransitionKind::Remediation => Ok(HttpResponse::Ok()
-            .json(crate::crowdsec::transitions::remediation::load(cfg.data_dir, *id).await?)),
+            .json(crate::crowdsec::transitions::remediation::load(&cfg.data_dir, *id).await?)),
         crate::crowdsec::transitions::TransitionKind::Lapi => Ok(HttpResponse::Ok()
-            .json(crate::crowdsec::transitions::local_lapi::load(cfg.data_dir, *id).await?)),
+            .json(crate::crowdsec::transitions::local_lapi::load(&cfg.data_dir, *id).await?)),
     }
 }
 
@@ -268,28 +268,28 @@ async fn recover_crowdsec_transition(
             "Explicit confirmation is required",
         ));
     }
-    let kind = crate::crowdsec::transitions::kind(cfg.data_dir, request.transition_id).await?;
+    let kind = crate::crowdsec::transitions::kind(&cfg.data_dir, request.transition_id).await?;
     let already_restored = match kind {
         crate::crowdsec::transitions::TransitionKind::Address => {
-            crate::crowdsec::transitions::address::load(cfg.data_dir, request.transition_id)
+            crate::crowdsec::transitions::address::load(&cfg.data_dir, request.transition_id)
                 .await?
                 .phase
                 == crate::crowdsec::transitions::TransitionPhase::RolledBack
         }
         crate::crowdsec::transitions::TransitionKind::Remote => {
-            crate::crowdsec::transitions::remote::load(cfg.data_dir, request.transition_id)
+            crate::crowdsec::transitions::remote::load(&cfg.data_dir, request.transition_id)
                 .await?
                 .phase
                 == crate::crowdsec::transitions::TransitionPhase::RolledBack
         }
         crate::crowdsec::transitions::TransitionKind::Remediation => {
-            crate::crowdsec::transitions::remediation::load(cfg.data_dir, request.transition_id)
+            crate::crowdsec::transitions::remediation::load(&cfg.data_dir, request.transition_id)
                 .await?
                 .phase
                 == crate::crowdsec::transitions::TransitionPhase::RolledBack
         }
         crate::crowdsec::transitions::TransitionKind::Lapi => {
-            crate::crowdsec::transitions::local_lapi::load(cfg.data_dir, request.transition_id)
+            crate::crowdsec::transitions::local_lapi::load(&cfg.data_dir, request.transition_id)
                 .await?
                 .phase
                 == crate::crowdsec::transitions::TransitionPhase::RolledBack
@@ -297,19 +297,19 @@ async fn recover_crowdsec_transition(
     };
     match kind {
         crate::crowdsec::transitions::TransitionKind::Address => {
-            crate::crowdsec::transitions::address::recover(cfg.data_dir, request.transition_id)
+            crate::crowdsec::transitions::address::recover(&cfg.data_dir, request.transition_id)
                 .await?;
         }
         crate::crowdsec::transitions::TransitionKind::Remote => {
-            crate::crowdsec::transitions::remote::recover(cfg.data_dir, request.transition_id)
+            crate::crowdsec::transitions::remote::recover(&cfg.data_dir, request.transition_id)
                 .await?;
         }
         crate::crowdsec::transitions::TransitionKind::Remediation => {
-            crate::crowdsec::transitions::remediation::recover(cfg.data_dir, request.transition_id)
+            crate::crowdsec::transitions::remediation::recover(&cfg.data_dir, request.transition_id)
                 .await?;
         }
         crate::crowdsec::transitions::TransitionKind::Lapi => {
-            crate::crowdsec::transitions::local_lapi::recover(cfg.data_dir, request.transition_id)
+            crate::crowdsec::transitions::local_lapi::recover(&cfg.data_dir, request.transition_id)
                 .await?;
         }
     }
@@ -338,13 +338,13 @@ async fn finalize_crowdsec_transition(
             "Explicit confirmation is required",
         ));
     }
-    match crate::crowdsec::transitions::kind(cfg.data_dir, request.transition_id).await? {
+    match crate::crowdsec::transitions::kind(&cfg.data_dir, request.transition_id).await? {
         crate::crowdsec::transitions::TransitionKind::Address => {
             let transition =
-                crate::crowdsec::transitions::address::load(cfg.data_dir, request.transition_id)
+                crate::crowdsec::transitions::address::load(&cfg.data_dir, request.transition_id)
                     .await?;
             let response = crate::crowdsec::transitions::address::finalize(
-                cfg.data_dir,
+                &cfg.data_dir,
                 request.transition_id,
             )
             .await?;
@@ -358,10 +358,10 @@ async fn finalize_crowdsec_transition(
         }
         crate::crowdsec::transitions::TransitionKind::Remote => {
             let transition =
-                crate::crowdsec::transitions::remote::load(cfg.data_dir, request.transition_id)
+                crate::crowdsec::transitions::remote::load(&cfg.data_dir, request.transition_id)
                     .await?;
             let response =
-                crate::crowdsec::transitions::remote::finalize(cfg.data_dir, request.transition_id)
+                crate::crowdsec::transitions::remote::finalize(&cfg.data_dir, request.transition_id)
                     .await?;
             synchronize_crowdsec_bouncer_statistics_configuration(
                 &cfg,
@@ -373,12 +373,12 @@ async fn finalize_crowdsec_transition(
         }
         crate::crowdsec::transitions::TransitionKind::Remediation => {
             let transition = crate::crowdsec::transitions::remediation::load(
-                cfg.data_dir,
+                &cfg.data_dir,
                 request.transition_id,
             )
             .await?;
             let response = crate::crowdsec::transitions::remediation::finalize(
-                cfg.data_dir,
+                &cfg.data_dir,
                 request.transition_id,
             )
             .await?;
@@ -392,10 +392,10 @@ async fn finalize_crowdsec_transition(
         }
         crate::crowdsec::transitions::TransitionKind::Lapi => {
             let transition =
-                crate::crowdsec::transitions::local_lapi::load(cfg.data_dir, request.transition_id)
+                crate::crowdsec::transitions::local_lapi::load(&cfg.data_dir, request.transition_id)
                     .await?;
             let response = crate::crowdsec::transitions::local_lapi::finalize(
-                cfg.data_dir,
+                &cfg.data_dir,
                 request.transition_id,
             )
             .await?;
@@ -467,7 +467,7 @@ async fn update_crowdsec_collection_acquisition(
 ) -> Result<HttpResponse> {
     let response = {
         let _guard = cfg.mutex.crowdsec.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         collections::update_managed_acquisition(&request.name, &request.log_paths).await?
     };
 
@@ -481,7 +481,7 @@ async fn select_crowdsec_collection_acquisition_parser(
 ) -> Result<HttpResponse> {
     let response = {
         let _guard = cfg.mutex.crowdsec.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         collections::select_managed_acquisition_parser(&request.name, &request.label_type).await?
     };
 
@@ -497,7 +497,7 @@ async fn install_crowdsec_collection(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let install_result = collections::install(&request.name).await;
@@ -518,7 +518,7 @@ async fn remove_crowdsec_collection(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let remove_result = collections::remove(&request.name).await;
@@ -539,7 +539,7 @@ async fn update_crowdsec_collections(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let update_result = collections::update().await;
@@ -577,7 +577,7 @@ async fn enroll_crowdsec_console(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let enroll_result = console::enroll(
@@ -624,7 +624,7 @@ async fn delete_crowdsec_decision(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let delete_result = decisions::delete(&id).await;
@@ -647,7 +647,7 @@ async fn flush_crowdsec_decisions(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let flush_result = decisions::flush().await;
@@ -705,7 +705,7 @@ async fn configure_crowdsec_central_lapi(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let configure_result = lapi::configure_central(&request.listen_uri).await;
@@ -792,7 +792,7 @@ async fn replicate_crowdsec_lapi_machine(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let replication_result = lapi::replicate_machine(&request.name, &request.password).await;
@@ -813,7 +813,7 @@ async fn validate_crowdsec_lapi_machine(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let validate_result = lapi::validate_machine(&name).await;
@@ -835,7 +835,7 @@ async fn activate_crowdsec_remote_machine(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let activation_result = lapi::activate_remote_machine(
@@ -869,7 +869,7 @@ async fn reauthenticate_crowdsec_remote_machine(
     let response = {
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         lapi::reauthenticate_remote_machine(
             &request.machine_name,
             &request.lapi_url,
@@ -890,7 +890,7 @@ async fn resume_crowdsec_remote_machine(
     let response = {
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         lapi::resume_remote_machine(
             &request.machine_name,
             request.local_remediation,
@@ -911,7 +911,7 @@ async fn remove_crowdsec_lapi_machine(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let remove_result = lapi::remove_machine(&name).await;
@@ -932,7 +932,7 @@ async fn register_crowdsec_bouncer(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let register_result = bouncers::register(&request.name).await;
@@ -953,7 +953,7 @@ async fn replicate_crowdsec_lapi_bouncer(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let replication_result = bouncers::replicate(&request.name, &request.api_key).await;
@@ -974,7 +974,7 @@ async fn remove_crowdsec_bouncer(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let remove_result = bouncers::remove(&name).await;
@@ -997,7 +997,7 @@ async fn install_crowdsec(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let (response, bouncer_statistics_available) = match request.mode {
@@ -1063,11 +1063,11 @@ async fn synchronize_crowdsec_bouncer_statistics_configuration(
     bouncer_statistics_available: bool,
 ) -> Result<()> {
     if bouncer_statistics_available && bouncers::configured_backend().await?.is_some() {
-        let configuration = CrowdSecFirewallBouncerStatisticsConfig::load_or_create(cfg.etc_dir)?;
+        let configuration = CrowdSecFirewallBouncerStatisticsConfig::load_or_create(&cfg.etc_dir)?;
         store.replace(configuration)?;
     } else {
-        CrowdSecFirewallBouncerStatisticsConfig::remove(cfg.etc_dir)?;
-        clear_cached_samples(cfg.data_dir)?;
+        CrowdSecFirewallBouncerStatisticsConfig::remove(&cfg.etc_dir)?;
+        clear_cached_samples(&cfg.data_dir)?;
         store.clear()?;
     }
 
@@ -1103,7 +1103,7 @@ async fn uninstall_crowdsec(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let uninstall_result = uninstall::uninstall_with_progress(Some(&progress)).await;
@@ -1136,7 +1136,7 @@ async fn install_crowdsec_bouncer(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         persist_managed_bouncer_name(request.managed_bouncer_name.as_deref()).await?;
@@ -1194,7 +1194,7 @@ async fn uninstall_crowdsec_bouncer(
         debug!("Locking CrowdSec mutex (thread id: {})", thread_id::get());
         let mutex = Arc::clone(&cfg.mutex.crowdsec);
         let _mutex_data = mutex.lock().await;
-        crate::crowdsec::transitions::address::ensure_idle(cfg.data_dir).await?;
+        crate::crowdsec::transitions::address::ensure_idle(&cfg.data_dir).await?;
         debug!("CrowdSec mutex locked (thread id: {})", thread_id::get());
 
         let uninstall_result = bouncers::uninstall_with_progress(Some(&progress)).await;
