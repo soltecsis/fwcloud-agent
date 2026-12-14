@@ -1486,4 +1486,57 @@ mod tests {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         }
     }
+
+    #[actix_web::test]
+    async fn statistics_routes_return_unavailable_without_configuration() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let collector = crate::workers::crowdsec_firewall_bouncer_statistics::CrowdSecFirewallBouncerStatisticsCollector::new(
+            directory.path().to_str().unwrap(), store,
+        );
+        let app = awtest::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::new(crate::config::Config::policy_test_config(vec![]))))
+                .app_data(web::Data::new(collector))
+                .service(super::crowdsec_bouncer_statistics)
+                .service(super::take_crowdsec_bouncer_statistics_samples),
+        )
+        .await;
+
+        let response = awtest::call_service(&app, awtest::TestRequest::get()
+            .uri("/crowdsec/bouncer/statistics").to_request()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = awtest::read_body_json(response).await;
+        assert_eq!(body, json!({ "state": "unavailable", "samples": [] }));
+
+        let response = awtest::call_service(&app, awtest::TestRequest::put()
+            .uri("/crowdsec/bouncer/statistics/samples").to_request()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = awtest::read_body_json(response).await;
+        assert_eq!(body, json!({ "state": "unavailable", "samples": [] }));
+    }
+
+    #[actix_web::test]
+    async fn transition_route_rejects_invalid_persisted_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let transition_dir = directory.path().join("crowdsec/transitions");
+        std::fs::create_dir_all(&transition_dir).unwrap();
+        let id = uuid::Uuid::new_v4();
+        let state_path = transition_dir.join(format!("{id}.json"));
+        let mut config = crate::config::Config::policy_test_config(vec![]);
+        config.data_dir = directory.path().to_str().unwrap().to_owned();
+        let app = awtest::init_service(
+            App::new().app_data(web::Data::new(Arc::new(config))).service(super::crowdsec_transition),
+        ).await;
+
+        for state in ["{", "{}", r#"{"kind":"unknown"}"#] {
+            std::fs::write(&state_path, state).unwrap();
+            let request = awtest::TestRequest::get().uri(&format!("/crowdsec/transitions/{id}")).to_request();
+            let response = awtest::call_service(&app, request).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body: serde_json::Value = awtest::read_body_json(response).await;
+            assert_eq!(body["code"], crate::crowdsec::errors::TRANSITION_INVALID);
+            assert_eq!(body["message"], "CrowdSec transition state is invalid");
+        }
+    }
 }
