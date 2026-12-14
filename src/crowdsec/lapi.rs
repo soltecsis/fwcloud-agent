@@ -1993,4 +1993,85 @@ mod tests {
             _ => panic!("Expected a CrowdSec error"),
         }
     }
+
+    mod coverage_cases {
+        use super::super::*;
+        use serde_json::json;
+
+        #[test]
+        fn listener_backup_round_trip_and_failure_paths_are_isolated() {
+            let dir = tempfile::tempdir().unwrap();
+            let configuration = dir.path().join("config.yaml");
+            let backup = dir.path().join("config.backup");
+            assert!(!listener_backup_exists_at(&backup));
+            assert!(restore_listener_backup_at(&configuration, &backup).is_err());
+            remove_listener_backup_at(&backup).unwrap();
+            write_listener_backup_at(&backup, "api: original\n").unwrap();
+            assert!(listener_backup_exists_at(&backup));
+            assert!(write_listener_backup_at(&backup, "should not overwrite").is_err());
+            restore_listener_backup_at(&configuration, &backup).unwrap();
+            assert_eq!(std::fs::read_to_string(&configuration).unwrap(), "api: original\n");
+            remove_listener_backup_at(&backup).unwrap();
+            remove_listener_backup_at(&backup).unwrap();
+            assert!(write_listener_backup_at(&dir.path().join("missing/backup"), "data").is_err());
+            assert!(remove_listener_backup_at(dir.path()).is_err());
+        }
+
+        #[test]
+        fn listener_and_machine_configuration_preserve_unrelated_sections() {
+            for input in ["", "logging: info\n", "api:\n  client:\n    credentials_path: /tmp/example\nother: value\n", "api:\n  server:\n    listen_uri: 127.0.0.1:8080\n    enable: false\nother: value\n"] {
+                let central = central_lapi_configuration(input, "0.0.0.0:8080");
+                assert!(central.contains("enable: true"));
+                assert!(central.contains("listen_uri: 0.0.0.0:8080"));
+                if input.contains("other: value") { assert!(central.contains("other: value")); }
+                let machine = remote_machine_configuration(&central);
+                assert!(machine.contains("enable: false"));
+                assert!(!machine.contains("enable: true"));
+                assert_eq!(machine.ends_with('\n'), input.ends_with('\n'));
+            }
+        }
+
+        #[test]
+        fn machine_credentials_and_names_reject_invalid_values() {
+            for name in ["", "bad/name", "white space", "nonascii-é"] { assert!(validate_machine_name(name).is_err()); }
+            assert!(validate_machine_name(&"a".repeat(129)).is_err());
+            assert!(validate_machine_name("node-1.example_ok").is_ok());
+            for password in ["", "line\nbreak", "tab\tvalue"] { assert!(validate_machine_password(password).is_err()); }
+            assert!(validate_machine_password(&"x".repeat(257)).is_err());
+            assert!(machine_credentials_from_contents("node", "login: other\npassword: abc\nurl: http://192.0.2.1:8080\n").is_err());
+            assert!(machine_credentials_from_contents("node", "login: node\npassword: ''\nurl: http://192.0.2.1:8080\n").is_err());
+            assert!(machine_credentials_from_contents("node", "login: node\npassword: abc\nurl: invalid\n").is_err());
+            assert!(machine_credentials_from_contents("node", "login: node\n").is_err());
+        }
+
+        #[test]
+        fn machine_json_filters_invalid_entries_and_sorts_names() {
+            let machines = machines_from_json(&json!([
+                {"machineId":"z-node", "isValidated":false, "ipAddress":"192.0.2.2"},
+                {"machine_id":"a-node", "is_validated":true, "os":42},
+                {"name":"bad/name"}, null, {"name":"m-node"}
+            ]));
+            assert_eq!(machines.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), vec!["a-node", "m-node", "z-node"]);
+            assert!(matches!(machines[0].state, CrowdSecMachineState::Validated));
+            assert!(matches!(machines[1].state, CrowdSecMachineState::Unknown));
+            assert!(matches!(machines[2].state, CrowdSecMachineState::Pending));
+            assert_eq!(machines[0].os.as_deref(), Some("42"));
+            assert!(machines_from_json(&json!({})).is_empty());
+        }
+
+        #[tokio::test]
+        async fn replication_cleanup_preserves_success_and_failure_results() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("credentials.yaml");
+            std::fs::write(&path, "temporary").unwrap();
+            assert_eq!(finish_machine_replication_command(Ok(7), &path).await.unwrap(), 7);
+            assert!(!path.exists());
+            std::fs::write(&path, "temporary").unwrap();
+            let error = FwcError::crowdsec(COMMAND_FAILED, "command failed");
+            assert!(finish_machine_replication_command::<()>(Err(error), &path).await.is_err());
+            assert!(!path.exists());
+            remove_temporary_replication_credentials_file(&path).await.unwrap();
+            assert!(remove_temporary_replication_credentials_file(dir.path()).await.is_err());
+        }
+    }
 }

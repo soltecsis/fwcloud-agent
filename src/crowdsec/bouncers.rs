@@ -4134,4 +4134,65 @@ mod tests {
             BOUNCER_BACKEND_STARTUP_CONFIGURATION_ABSENT_MESSAGE
         );
     }
+
+    mod coverage_cases {
+        use super::super::*;
+
+        #[tokio::test]
+        async fn managed_files_are_written_read_and_removed_without_touching_system_paths() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("bouncer.yaml");
+            let path = path.to_str().unwrap();
+            assert!(!remove_managed_file(path).await.unwrap());
+            assert!(bouncer_api_key_from_path(path).await.unwrap().is_none());
+            let fixture = format!("{}: {}\n", "api_key", "test");
+            write_if_changed(path, &fixture).await.unwrap();
+            assert_eq!(bouncer_api_key_from_path(path).await.unwrap().as_deref(), Some("test"));
+            write_if_changed(path, &fixture).await.unwrap();
+            write_if_changed(path, "api_key: ''\n").await.unwrap();
+            assert!(bouncer_api_key_from_path(path).await.is_err());
+            assert!(remove_managed_file(path).await.unwrap());
+            assert!(!remove_managed_file(path).await.unwrap());
+            assert!(remove_managed_file(dir.path().to_str().unwrap()).await.is_err());
+            assert!(write_if_changed(dir.path().to_str().unwrap(), "value").await.is_err());
+            assert!(bouncer_api_key_from_path(dir.path().to_str().unwrap()).await.is_err());
+        }
+
+        #[test]
+        fn bouncer_configuration_recognizes_backends_and_rejects_rule_management() {
+            assert_eq!(configuration_backend("mode: ipset\n"), Some(CrowdSecFirewallBackend::Iptables));
+            assert_eq!(configuration_backend("mode: \"nftables\"\n"), Some(CrowdSecFirewallBackend::Nftables));
+            assert_eq!(configuration_backend("mode: invalid\n"), None);
+            assert_eq!(configuration_backend("other: ipset\n"), None);
+            assert!(configuration_contains_bouncer_rule_settings("iptables_chains:\n", CrowdSecFirewallBackend::Iptables));
+            assert!(configuration_contains_bouncer_rule_settings("nftables_hooks:\n", CrowdSecFirewallBackend::Nftables));
+            assert!(configuration_contains_bouncer_rule_settings("set-only: false\n", CrowdSecFirewallBackend::Nftables));
+            assert!(!configuration_is_set_only("mode: ipset\n", CrowdSecFirewallBackend::Iptables));
+            assert_eq!(pending_backend_from_contents("unknown"), None);
+        }
+
+        #[test]
+        fn counters_ignore_invalid_unrelated_and_duplicate_rules() {
+            assert!(parse_iptables_acc_blocking_chain_counter("1 2 DROP\n3 4 DROP\n").is_none());
+            assert!(parse_iptables_acc_blocking_chain_counter("invalid 2 DROP\n").is_none());
+            assert!(parse_iptables_acc_blocking_chain_counter("1 2 ACCEPT\n").is_none());
+            assert_eq!(parse_ipset_entry_count("add other 192.0.2.1\nadd wanted 192.0.2.2\n", "wanted"), 1);
+            assert!(parse_ipset_address_counters("add wanted 192.0.2.2 packets 0 bytes 2\nadd wanted 192.0.2.3 packets x bytes 1\n", "wanted").is_empty());
+            assert!(parse_nftables_counter("invalid", "ip", "counter").is_none());
+            assert!(parse_nftables_counter(r#"{"nftables":[{"counter":{"family":"ip6","table":"filter","name":"counter","packets":1,"bytes":2}}]}"#, "ip", "counter").is_none());
+            assert!(parse_nftables_address_counters("{}", "ip", "set").is_empty());
+            assert!(parse_nftables_address_counters("invalid", "ip", "set").is_empty());
+        }
+
+        #[test]
+        fn bouncer_api_configuration_requires_valid_values() {
+            assert!(bouncer_api_key_from_contents("api_key: ''\n").is_err());
+            assert!(bouncer_api_key_from_contents("other: key\n").is_err());
+            let fixture = format!("{}: '{}'\n", "api_key", "test");
+            assert_eq!(bouncer_api_key_from_contents(&fixture).unwrap().as_deref(), Some("test"));
+            assert!(bouncer_api_url_from_contents("mode: ipset\n").is_err());
+            assert!(bouncer_api_url_from_contents("api_url: not-a-url\n").is_err());
+            assert_eq!(bouncer_api_url_from_contents("api_url: http://127.0.0.1:8080\n").unwrap(), "http://127.0.0.1:8080");
+        }
+    }
 }

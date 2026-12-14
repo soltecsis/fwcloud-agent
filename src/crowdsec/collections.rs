@@ -1613,4 +1613,73 @@ detect:
 
         assert_eq!(state, CrowdSecCollectionServiceReloadState::Failed);
     }
+
+    mod coverage_cases {
+        use super::super::*;
+        use serde_json::json;
+
+        #[test]
+        fn collection_names_and_parser_types_reject_invalid_values() {
+            for name in ["", "single", "/item", "owner/", "a/b/c", "owner/has space"] {
+                assert!(validate_collection_name(name).is_err(), "{}", name);
+            }
+            assert!(validate_collection_name("crowdsecurity/nginx").is_ok());
+            assert!(validate_collection_name(&format!("{}/name", "a".repeat(65))).is_err());
+            for parser in ["", " leading", "trailing ", "line\nbreak"] { assert!(validate_acquisition_label_type(parser).is_err()); }
+            assert!(validate_acquisition_label_type(&"x".repeat(129)).is_err());
+            assert!(validate_acquisition_label_type("nginx").is_ok());
+        }
+
+        #[test]
+        fn acquisition_paths_are_checked_deduplicated_and_unescaped() {
+            assert_eq!(validated_log_paths(&["/var/log/a".into(), "/var/log/a".into(), "/var/log/b".into()]).unwrap(), vec!["/var/log/a", "/var/log/b"]);
+            for value in ["", "relative/path", " /var/log/a", "/var/log/a\n"] {
+                assert!(validated_log_paths(&[value.to_string()]).is_err());
+            }
+            assert!(validated_log_paths(&[format!("/{}", "a".repeat(1024))]).is_err());
+            let contents = "# ignored\nfilenames:\n  - \"/var/log/a\"\n  - /var/log/b\nlabels:\n  type: nginx\n";
+            assert_eq!(log_paths_from_acquisition(contents), vec!["/var/log/a", "/var/log/b"]);
+            assert_eq!(conflicting_log_path(&["/var/log/b".into()], contents).as_deref(), Some("/var/log/b"));
+            assert_eq!(conflicting_log_path(&["/var/log/c".into()], contents), None);
+            assert!(yaml_string_value("\"unterminated").is_none());
+        }
+
+        #[test]
+        fn acquisition_configuration_handles_invalid_or_missing_metadata() {
+            assert!(managed_acquisition_from_contents("owner/name", "/tmp/a", "filenames: []\n").is_err());
+            assert_eq!(crowdsec_configuration_path("# path: /ignored\npath: relative\n", "path"), None);
+            assert_eq!(crowdsec_configuration_path("path: '/var/log/example'\n", "path").unwrap(), PathBuf::from("/var/log/example"));
+            assert_eq!(crowdsec_configuration_path("path: \"unterminated\n", "path"), None);
+            assert_eq!(serde_json::from_str::<String>(&yaml_string("quote \" and \\ slash").unwrap()).unwrap(), "quote \" and \\ slash");
+        }
+
+        #[test]
+        fn collection_json_normalizes_states_and_sorts_entries() {
+            let result = collections_from_json(&json!({"collections": [
+                {"name":"z", "status":"disabled", "version":"2"},
+                {"name":"a", "status":"enabled", "local_version":"1"},
+                {"name":"m", "tainted":true}, {"status":"enabled"}, null
+            ]}));
+            assert_eq!(result.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), vec!["a", "m", "z"]);
+            assert_eq!(result[0].state, CrowdSecCollectionState::Installed);
+            assert_eq!(result[1].state, CrowdSecCollectionState::Tainted);
+            assert_eq!(result[2].state, CrowdSecCollectionState::Disabled);
+            assert_eq!(result[0].version.as_deref(), Some("1"));
+            assert!(result[2].version.is_none());
+            assert!(collections_from_json(&json!(null)).is_empty());
+        }
+
+        #[test]
+        fn acquisition_atomic_write_handles_success_and_missing_directory() {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("acquisition.yaml");
+            write_acquisition_atomically(&path, b"first").unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"first");
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            write_acquisition_atomically(&path, b"second").unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"second");
+            assert!(write_acquisition_atomically(&dir.path().join("missing/file"), b"data").is_err());
+        }
+    }
 }
