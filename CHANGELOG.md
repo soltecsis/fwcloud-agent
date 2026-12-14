@@ -7,19 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## Added
-
+- CrowdSec plugin for installing, removing, and maintaining the engine and FWCloud Firewall Bouncer on IPTables and NFTables firewalls.
+- CrowdSec management API for status, Console enrollment, collections and acquisitions, decisions, alerts, Machines, Local APIs, Bouncers, and system services.
+- CrowdSec Local API and Machine modes for standalone firewalls and clusters, including external Local APIs, connectivity checks, activation, reauthentication, and credential replication.
+- CrowdSec blocking statistics and streamed operation progress.
 - Back up the installed policy and restore and load it when a new installation fails.
 - Expose installed and historical policy scripts with compilation and installation dates, including operations to view and compare eligible scripts and validation of backup names.
 - Support API-assigned policy backup names and a recovery endpoint for coordinated cluster installations.
 - Stream identified policy installation and recovery phases, including backup and recovery progress and final output without a trailing newline, so the API can synchronize progress and completion.
 - Remove expired policy script backups through a dedicated cleanup endpoint while preserving installed scripts.
 - Upload a policy script temporarily without installing it, compare it with an installed script, and remove it after comparison.
-- Add a SonarQube quality gate that uses Clippy diagnostics and LLVM coverage from nextest.
-- Scan Git history for secrets with Gitleaks and scan Cargo dependencies with Trivy, which also generates a CycloneDX SBOM.
+- SonarQube quality gate based on Clippy diagnostics and LLVM coverage from nextest.
+- Gitleaks scans Git history for secrets.
+- Trivy scans Cargo dependencies for vulnerabilities and generates a CycloneDX software bill of materials (SBOM).
 
 ## Changed
 
 - Pin the Rust toolchain and the coverage tools used by the SonarQube workflow.
+
+## Changed
+- Updated Rust packages to the latest version.
 
 ## Fixed
 

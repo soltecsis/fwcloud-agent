@@ -52,13 +52,13 @@ impl FwcAgentWs {
     ) -> FwcAgentWs {
         let new_ws = FwcAgentWs {
             id: Uuid::new_v4(),
-            map: map.clone(),
             heart_beat_handler: None,
             data: Arc::new(Mutex::new(WsData {
                 created_at: SystemTime::now(),
                 lines: vec![],
                 finished: false,
             })),
+            map: Arc::clone(&map),
         };
 
         let data_clone = Arc::clone(&new_ws.data);
@@ -133,7 +133,10 @@ impl Actor for FwcAgentWs {
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
+        debug!("Locking ws map mutex (thread id: {})", thread_id::get());
         self.map.lock().unwrap().remove(&self.id);
+        debug!("Removed websocket(id: {})", self.id);
+        debug!("Releasing ws map mutex (thread id: {})", thread_id::get());
     }
 }
 

@@ -24,7 +24,7 @@ use actix_multipart::{Field, Multipart};
 use actix_web::{web, HttpResponse};
 use chrono::Local;
 use futures::{StreamExt, TryStreamExt};
-use log::{debug, error};
+use log::{debug, error, warn};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -35,6 +35,7 @@ use validator::Validate;
 use crate::config::Config;
 use crate::errors::{FwcError, Result};
 use crate::utils::cmd::{run_cmd, run_cmd_ws, run_policy_cmd_ws, PolicyPhase};
+use crate::workers::crowdsec_firewall_bouncer_statistics::CrowdSecFirewallBouncerStatisticsCollector;
 
 use super::files_list::{validate_directory, validate_filename};
 use super::ws::WsData;
@@ -99,6 +100,7 @@ pub struct HttpFiles<'a> {
     ws_id_buf: String,
     policy_backup_name: Option<String>,
     accept_policy_backup_name: bool,
+    crowdsec_reset_statistics: Option<String>,
     structured_policy_progress: bool,
 }
 
@@ -182,6 +184,7 @@ impl<'a> HttpFiles<'a> {
             ws_id_buf: String::from(""),
             policy_backup_name: None,
             accept_policy_backup_name: false,
+            crowdsec_reset_statistics: None,
             structured_policy_progress: false,
         }
     }
@@ -194,6 +197,7 @@ impl<'a> HttpFiles<'a> {
     pub async fn files_upload(&mut self, payload: Multipart) -> Result<()> {
         self.extract_multipart_data(payload).await?;
         self.check_data()?;
+
         self.move_tmp_files()?;
 
         Ok(())
@@ -203,8 +207,9 @@ impl<'a> HttpFiles<'a> {
         &mut self,
         payload: Multipart,
         cfg: &web::Data<Arc<Config>>,
+        statistics: &CrowdSecFirewallBouncerStatisticsCollector,
     ) -> Result<HttpResponse> {
-        let result = self.fwcloud_script_inner(payload, cfg).await;
+        let result = self.fwcloud_script_inner(payload, cfg, statistics).await;
         if let Err(error) = &result {
             self.push_stream_error(cfg, error.to_string());
         }
@@ -216,11 +221,13 @@ impl<'a> HttpFiles<'a> {
         &mut self,
         payload: Multipart,
         cfg: &web::Data<Arc<Config>>,
+        statistics: &CrowdSecFirewallBouncerStatisticsCollector,
     ) -> Result<HttpResponse> {
         self.expected_files = 1;
         self.accept_policy_backup_name = true;
         self.extract_multipart_data(payload).await?;
         self.check_data()?;
+        self.check_crowdsec_policy_options()?;
 
         if let Some(name) = &self.policy_backup_name {
             if !Self::valid_policy_backup_name(name) {
@@ -288,15 +295,50 @@ impl<'a> HttpFiles<'a> {
             }
         };
 
-        if self.policy_backup_name.is_some() {
-            return Ok(HttpResponse::Ok().json(serde_json::json!({
-                "backup_name": policy_backup.as_ref().map(|_| self.policy_backup_name.as_deref().unwrap()),
-                "script_path": policy_backup.as_ref().map(|backup| &backup.script_path),
-                "recovery_status": "not_needed",
-            })));
+        let statistics_result = if self.crowdsec_reset_statistics.as_deref() == Some("true") {
+            match statistics.reset_after_policy_load() {
+                Ok(()) => Some("completed"),
+                Err(error) => {
+                    warn!("Unable to reset CrowdSec statistics after policy load: {error}");
+                    Some("failed")
+                }
+            }
+        } else {
+            None
+        };
+
+        if let Some(body) = self.policy_success_body(policy_backup.as_ref(), statistics_result) {
+            return Ok(HttpResponse::Ok().json(body));
         }
 
         Ok(res)
+    }
+
+    fn policy_success_body(
+        &self,
+        backup: Option<&PolicyBackup>,
+        statistics_result: Option<&str>,
+    ) -> Option<serde_json::Value> {
+        let mut body = serde_json::Map::new();
+        if let Some(backup_name) = &self.policy_backup_name {
+            body.insert(
+                "backup_name".into(),
+                serde_json::json!(backup.map(|_| backup_name)),
+            );
+            body.insert(
+                "script_path".into(),
+                serde_json::json!(backup.map(|item| &item.script_path)),
+            );
+            body.insert("recovery_status".into(), serde_json::json!("not_needed"));
+        }
+        if statistics_result.is_some() {
+            let mut crowdsec = serde_json::Map::new();
+            if let Some(result) = statistics_result {
+                crowdsec.insert("statistics_reset".into(), serde_json::json!(result));
+            }
+            body.insert("crowdsec".into(), serde_json::Value::Object(crowdsec));
+        }
+        (!body.is_empty()).then_some(serde_json::Value::Object(body))
     }
 
     pub(crate) fn valid_policy_backup_name(name: &str) -> bool {
@@ -304,6 +346,15 @@ impl<'a> HttpFiles<'a> {
             && name.starts_with("fwcloud-")
             && name.ends_with(".sh")
             && name.as_bytes()[8..22].iter().all(u8::is_ascii_digit)
+    }
+
+    fn check_crowdsec_policy_options(&self) -> Result<()> {
+        match self.crowdsec_reset_statistics.as_deref() {
+            None | Some("false" | "true") => Ok(()),
+            Some(_) => Err(FwcError::BadRequest(String::from(
+                "Invalid CrowdSec statistics reset option",
+            ))),
+        }
     }
 
     fn backup_policy_script(&self, cfg: &Config) -> Result<Option<PolicyBackup>> {
@@ -614,6 +665,9 @@ impl<'a> HttpFiles<'a> {
             &mut self.ws_id_buf
         } else if name == "backup_name" && self.accept_policy_backup_name {
             self.policy_backup_name.get_or_insert_with(String::new)
+        } else if name == "crowdsec_reset_statistics" && self.accept_policy_backup_name {
+            self.crowdsec_reset_statistics
+                .get_or_insert_with(String::new)
         } else {
             return Err(FwcError::NotAllowedParameter);
         };
@@ -1064,6 +1118,40 @@ mod tests {
             "fwcloud-2026111615304x.sh"
         ));
         assert!(!HttpFiles::valid_policy_backup_name(""));
+    }
+
+    #[test]
+    fn policy_success_body_preserves_legacy_and_reports_statistics() {
+        let mut files = HttpFiles::new("", false);
+        assert!(files.policy_success_body(None, None).is_none());
+        for result in ["completed", "failed"] {
+            let body = files.policy_success_body(None, Some(result)).unwrap();
+            assert_eq!(body["crowdsec"]["statistics_reset"], result);
+            assert!(body.get("backup_name").is_none());
+        }
+        files.policy_backup_name = Some(String::from("fwcloud-20261116153045.sh"));
+        let backup = PolicyBackup {
+            script_path: String::from("/tmp/fwcloud.sh"),
+            backup_path: PathBuf::from("/tmp/fwcloud-20261116153045.sh"),
+        };
+        let body = files
+            .policy_success_body(Some(&backup), Some("failed"))
+            .unwrap();
+        assert_eq!(body["backup_name"], "fwcloud-20261116153045.sh");
+        assert_eq!(body["script_path"], "/tmp/fwcloud.sh");
+        assert_eq!(body["recovery_status"], "not_needed");
+        assert_eq!(body["crowdsec"]["statistics_reset"], "failed");
+    }
+
+    #[test]
+    fn crowdsec_statistics_option_validates_requests() {
+        let mut files = HttpFiles::new("", false);
+        for value in [None, Some("false"), Some("true")] {
+            files.crowdsec_reset_statistics = value.map(str::to_owned);
+            assert!(files.check_crowdsec_policy_options().is_ok());
+        }
+        files.crowdsec_reset_statistics = Some(String::from("invalid"));
+        assert!(files.check_crowdsec_policy_options().is_err());
     }
 
     #[test]
