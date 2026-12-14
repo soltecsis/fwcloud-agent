@@ -215,7 +215,7 @@ async fn remove_cooldown(path: &str) -> Result<()> {
 fn cooldown_status(remaining_seconds: u64) -> CrowdSecCapiStatus {
     CrowdSecCapiStatus {
         state: CrowdSecCapiState::TemporarilyBlocked,
-        retry_after_minutes: Some((remaining_seconds + 59) / 60),
+        retry_after_minutes: Some(remaining_seconds.div_ceil(60)),
         enrollment_state: CrowdSecConsoleEnrollmentState::Unknown,
     }
 }

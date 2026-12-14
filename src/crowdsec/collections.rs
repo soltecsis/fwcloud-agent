@@ -267,7 +267,7 @@ async fn remove_managed_acquisition_at(collection: &str, file_path: &str) -> Res
         Err(error) => return Err(FwcError::from(error)),
     };
 
-    if managed_acquisition_from_contents(collection, &file_path, &contents).is_err() {
+    if managed_acquisition_from_contents(collection, file_path, &contents).is_err() {
         return Ok(false);
     }
 

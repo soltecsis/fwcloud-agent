@@ -106,15 +106,13 @@ impl CrowdSecCommand {
         .map_err(|_| FwcError::crowdsec(OPERATION_TIMEOUT, "CrowdSec command timed out"))??;
 
         let succeeded = output.status.success();
-        if !succeeded {
-            if self.has_safe_diagnostic_output() {
-                debug!(
-                    "CrowdSec collection command failed (exit code: {:?}, stdout: {}, stderr: {})",
-                    output.status.code(),
-                    redact_sensitive_text(&String::from_utf8_lossy(&output.stdout)),
-                    redact_sensitive_text(&String::from_utf8_lossy(&output.stderr)),
-                );
-            }
+        if !succeeded && self.has_safe_diagnostic_output() {
+            debug!(
+                "CrowdSec collection command failed (exit code: {:?}, stdout: {}, stderr: {})",
+                output.status.code(),
+                redact_sensitive_text(&String::from_utf8_lossy(&output.stdout)),
+                redact_sensitive_text(&String::from_utf8_lossy(&output.stderr)),
+            );
         }
 
         Ok(CrowdSecCommandOutput {

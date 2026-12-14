@@ -140,7 +140,7 @@ fn check_allowed_ip(req: &ServiceRequest, cfg: &Config) -> Result<(), FwcError> 
         }
     };
 
-    if cfg.allowed_ips.iter().any(|ip| *ip == remote_ip) {
+    if cfg.allowed_ips.contains(&remote_ip) {
         Ok(())
     } else {
         Err(FwcError::NotAllowedIP)

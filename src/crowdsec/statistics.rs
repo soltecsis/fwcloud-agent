@@ -367,7 +367,7 @@ mod tests {
         }))
         .unwrap();
 
-        assert_eq!(config.enabled, true);
+        assert!(config.enabled);
         assert_eq!(config.sampling_interval, 30);
         assert_eq!(config.request_max_samples, 1000);
         assert_eq!(config.cache_max_size, 1000);
