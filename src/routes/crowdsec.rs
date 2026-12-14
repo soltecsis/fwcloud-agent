@@ -1296,4 +1296,55 @@ mod tests {
         let body: serde_json::Value = awtest::read_body_json(response).await;
         assert_eq!(body["message"], "WebSocket id not found");
     }
+
+    #[actix_web::test]
+    async fn malformed_requests_are_rejected_before_system_operations() {
+        let config = Arc::new(crate::config::Config::policy_test_config(vec![]));
+        let store = crate::crowdsec::statistics::CrowdSecFirewallBouncerStatisticsConfigStore::default();
+        let app = awtest::init_service(
+            App::new()
+                .app_data(web::Data::new(config))
+                .app_data(web::Data::new(store))
+                .service(super::install_crowdsec)
+                .service(super::uninstall_crowdsec)
+                .service(super::flush_crowdsec_decisions)
+                .service(super::install_crowdsec_bouncer),
+        )
+        .await;
+
+        for (path, body) in [
+            ("/crowdsec/install", json!({ "mode": "unknown" })),
+            ("/crowdsec/install", json!({ "unexpected": true })),
+            ("/crowdsec/uninstall", json!({})),
+            ("/crowdsec/decisions/flush", json!({ "confirm": "yes" })),
+        ] {
+            let request = awtest::TestRequest::post().uri(path).set_json(body).to_request();
+            let response = awtest::call_service(&app, request).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        }
+
+        let request = awtest::TestRequest::post()
+            .uri("/crowdsec/bouncer/install")
+            .set_payload("{")
+            .to_request();
+        let response = awtest::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body: serde_json::Value = awtest::read_body_json(response).await;
+        assert_eq!(body["code"], crate::crowdsec::errors::BOUNCER_INVALID);
+    }
+
+    #[actix_web::test]
+    async fn invalid_lapi_url_is_reported_without_connecting() {
+        let app = awtest::init_service(App::new().service(super::check_crowdsec_lapi_connectivity)).await;
+        let request = awtest::TestRequest::post()
+            .uri("/crowdsec/lapi/connectivity")
+            .set_json(json!({ "lapi_url": "not a url" }))
+            .to_request();
+        let response = awtest::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = awtest::read_body_json(response).await;
+        assert_eq!(body["reachable"], false);
+        assert_eq!(body["error_code"], crate::crowdsec::errors::LAPI_INVALID);
+        assert!(body.get("lapi_url").is_none());
+    }
 }
