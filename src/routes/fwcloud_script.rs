@@ -391,6 +391,21 @@ fn temporary_policy_path(path: &str, script_paths: &[String]) -> Option<std::pat
     }
 }
 
+fn comparison_policy_path(path: &str, script_paths: &[String]) -> Option<std::path::PathBuf> {
+    let active = Path::new(path);
+    if active.is_file() {
+        if let Ok(active) = active.canonicalize() {
+            if script_paths.iter().any(|script_path| {
+                Path::new(script_path).canonicalize().ok().as_deref() == Some(active.as_path())
+            }) {
+                return Some(active);
+            }
+        }
+    }
+
+    policy_script_path(path, script_paths).or_else(|| temporary_policy_path(path, script_paths))
+}
+
 fn policy_script_content(path: &Path) -> Result<PolicyScriptContent> {
     Ok(PolicyScriptContent {
         content: fs::read_to_string(path)?,
@@ -478,11 +493,9 @@ async fn diff(
         let mutex = Arc::clone(&cfg.mutex.fwcloud_script);
         let _mutex_data = mutex.lock().await;
         debug!("Script mutex locked (thread id: {})", thread_id::get());
-        let file1 = policy_script_path(&request.file1, &cfg.fwcloud_script_paths)
-            .or_else(|| temporary_policy_path(&request.file1, &cfg.fwcloud_script_paths))
+        let file1 = comparison_policy_path(&request.file1, &cfg.fwcloud_script_paths)
             .ok_or_else(|| FwcError::BadRequest(String::from("Invalid policy script path")))?;
-        let file2 = policy_script_path(&request.file2, &cfg.fwcloud_script_paths)
-            .or_else(|| temporary_policy_path(&request.file2, &cfg.fwcloud_script_paths))
+        let file2 = comparison_policy_path(&request.file2, &cfg.fwcloud_script_paths)
             .ok_or_else(|| FwcError::BadRequest(String::from("Invalid policy script path")))?;
         comparison = policy_script_diff(&file1, &file2)?;
         debug!("Releasing script mutex (thread id: {})", thread_id::get());
@@ -765,6 +778,68 @@ mod tests {
         assert!(!temporary.exists());
         assert!(active.is_file());
         assert!(backup.is_file());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[actix_web::test]
+    async fn comparison_accepts_legacy_active_scripts_without_weakening_other_paths() {
+        use actix_web::{http::StatusCode, test, App};
+        use serde_json::json;
+
+        let directory = create_tmp_dir();
+        let active = directory.join("fwcloud.sh");
+        let backup = directory.join("fwcloud-20261118120000.sh");
+        let unrelated = directory.join("unrelated.sh");
+        let temporary = directory.join(TEMPORARY_POLICY_NAME);
+        fs::write(&backup, "old backup\n").unwrap();
+        fs::write(&unrelated, "unrelated\n").unwrap();
+        fs::write(
+            &temporary,
+            "FWCLOUD_COMPILATION_DATE=\"new\"\nFWCLOUD_INSTALLATION_DATE=\"new\"\n",
+        )
+        .unwrap();
+        let cfg = Config::policy_test_config(vec![active.to_string_lossy().to_string()]);
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(Arc::new(cfg)))
+                .service(diff)
+                .service(content),
+        )
+        .await;
+
+        for legacy in ["#!/bin/sh\n", "FWCLOUD_COMPILATION_DATE=\"old\"\n"] {
+            fs::write(&active, legacy).unwrap();
+            let request = test::TestRequest::post()
+                .uri("/fwcloud_script/diff")
+                .set_json(json!({"file1": active, "file2": temporary}))
+                .to_request();
+            let response = test::call_service(&app, request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: serde_json::Value = test::read_body_json(response).await;
+            let output = body["diff"].as_str().unwrap();
+            assert!(output.contains("FWCLOUD_COMPILATION_DATE=\"new\""));
+            assert!(output.contains("FWCLOUD_INSTALLATION_DATE=\"new\""));
+
+            let request = test::TestRequest::post()
+                .uri("/fwcloud_script/content")
+                .set_json(json!({"file": active}))
+                .to_request();
+            assert_eq!(
+                test::call_service(&app, request).await.status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+
+        for path in [&backup, &unrelated] {
+            let request = test::TestRequest::post()
+                .uri("/fwcloud_script/diff")
+                .set_json(json!({"file1": path, "file2": temporary}))
+                .to_request();
+            assert_eq!(
+                test::call_service(&app, request).await.status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
         fs::remove_dir_all(directory).unwrap();
     }
 
