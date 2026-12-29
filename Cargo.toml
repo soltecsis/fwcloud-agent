@@ -1,6 +1,6 @@
 [package]
 name = "fwcloud-agent"
-version = "3.0.0"
+version = "3.0.1"
 license = "GNU AFFERO GENERAL PUBLIC LICENSE"
 description = "FWCloud Agent for firewalls management"
 readme = "README.md"
@@ -107,42 +107,42 @@ fwcloud-agent = { path = "/opt/fwcloud/agent/fwcloud-agent", mode = "700", usern
 "../plugins/irqbalance/irqbalance.sh" = { path = "/opt/fwcloud/agent/plugins/irqbalance/irqbalance.sh", mode = "700", username = "root" }
 
 [dependencies]
-actix = "0.13.5"
+actix = "0.13.6"
 actix-web-actors = "4.3.1"
-actix-web = { version = "4.18.2", default-features = false, features = [
+actix-web = { version = "=4.20.0", default-features = false, features = [
     "openssl", "macros", "compress-brotli", "compress-gzip", "compress-zstd",
     "unicode", "compat", "ws",
 ] }
-actix-service = "2.0.3"
-actix-multipart = "0.8.1"
-tokio = { version = "1.53.3", features = ["full"] }
+actix-service = "2.1.1"
+actix-multipart = "=0.8.9"
+tokio = { version = "1.55.1", features = ["full"] }
 futures = "0.3.34"
-openssl = { version = "0.10.81", features = ["vendored"] }
-thiserror = "2.0.20"
+openssl = { version = "0.10.83", features = ["vendored"] }
+thiserror = "2.0.27"
 dotenvy = "0.15.7"
 validator = { version = "0.21.0", features = ["derive"] }
 serde_yaml = "0.9.34"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-lazy_static = "1.5.0"
-rand = "0.10.2"
+lazy_static = "1.5.1"
+rand = "0.10.5"
 rand_distr = "0.6.0" 
-regex = "1.13.1"
-log = "0.4.34"
-env_logger = "0.11.11"
+regex = "1.13.2"
+log = "0.4.35"
+env_logger = "0.11.13"
 sanitize-filename = "0.6.0"
-uuid = { version = "1.25.0", features = ["serde", "v4"] }
+uuid = { version = "1.30.0", features = ["serde", "v4"] }
 thread-id = "5.1.0"
-subprocess = "1.2.1"
-sha2 = "0.11.0"
+subprocess = "1.2.3"
+sha2 = "0.11.3"
 hex = "0.4.3"
-chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
-sysinfo = "0.39.6"
-url = "2.5.8"
+chrono = { version = "0.4.46", default-features = false, features = ["std", "clock"] }
+sysinfo = "0.40.5"
+url = "2.5.9"
 
 [dev-dependencies]
 serial_test = "4.0.1"
-reqwest = { version = "0.13.4", features = ["multipart"] }
-actix-codec = "0.5.2"
-actix-http = "3.20.3"
+reqwest = { version = "0.13.5", features = ["multipart"] }
+actix-codec = "0.5.7"
+actix-http = "3.25.0"
 tempfile = "3.27.0"
