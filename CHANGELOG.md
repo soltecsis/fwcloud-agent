@@ -4,12 +4,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.0.1] - 2026-12-29
 ### Fixed
 - Comparing the installed policy with the current compilation supports older active scripts without compilation or installation date metadata.
 
-## [3.0.0] - 2026-12-14
+## Changed
+- Updated Rust packages to the latest version.
 
+
+## [3.0.0] - 2026-12-14
 ## Added
 - CrowdSec plugin for installing, removing, and maintaining the engine and FWCloud Firewall Bouncer on IPTables and NFTables firewalls.
 - CrowdSec management API for status, Console enrollment, collections and acquisitions, decisions, alerts, Machines, Local APIs, Bouncers, and system services.
@@ -27,9 +30,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Changed
 - Pin the Rust toolchain and the coverage tools used by the SonarQube workflow.
-
-## Changed
-- Updated Rust packages to the latest version.
 
 ## Fixed
 - Accept dots in OpenVPN and WireGuard systemd service instance names.
